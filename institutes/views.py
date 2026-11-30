@@ -6352,11 +6352,31 @@ def collect_multiple_fees(request, admission_id):
                     custom_disc = ay_fee.custom_discount_percentage if (ay_fee and ay_fee.custom_discount_percentage is not None) else admission.custom_discount_percentage
                     cat_obj = ay_fee.assigned_fee_category if ay_fee else (fs.fee_category if fs else admission.assigned_fee_category)
                     
-                    if head.fee_type.is_discountable:
-                        discount_pct = custom_disc if custom_disc is not None else (cat_obj.discount_percentage if cat_obj else 0)
-                        discount_pct = discount_pct or 0
-                    else:
+                    if head.fee_type.name == "Previous Year Dues / Arrears":
+                        rollover_records = StudentFeePayment.objects.filter(
+                            admission=admission,
+                            fee_head=head,
+                            reference_no='ROLLOVER-DEMAND',
+                            is_cancelled=False
+                        )
+                        arrear_demand = 0.0
+                        for r in rollover_records:
+                            if r.remarks and '[Transferred Due: ' in r.remarks:
+                                try:
+                                    arrear_demand += float(r.remarks.split('[Transferred Due: ')[1].split(']')[0])
+                                except Exception:
+                                    pass
+                        discounted_amount = arrear_demand
                         discount_pct = 0
+                        has_fine = False
+                        fine_amt = 0.0
+                        payments = StudentFeePayment.objects.filter(admission=admission, fee_head=head, is_cancelled=False).exclude(reference_no='ROLLOVER-DEMAND')
+                    else:
+                        if head.fee_type.is_discountable:
+                            discount_pct = custom_disc if custom_disc is not None else (cat_obj.discount_percentage if cat_obj else 0)
+                            discount_pct = discount_pct or 0
+                        else:
+                            discount_pct = 0
                             
                         discounted_amount = float(head.amount) * (1 - float(discount_pct) / 100)
                         
@@ -6366,51 +6386,69 @@ def collect_multiple_fees(request, admission_id):
                             has_fine = True
                             fine_amt = float(head.fine_amount)
                             
-                        payments = StudentFeePayment.objects.filter(admission=admission, fee_head=head, is_cancelled=False)
-                        paid_fee = sum(float(p.amount_paid) for p in payments)
-                        paid_fine = sum(float(p.fine_paid) for p in payments)
-                        
-                        pending_fee = max(0.0, discounted_amount - paid_fee)
-                        pending_fine = max(0.0, fine_amt - paid_fine) if has_fine else 0.0
-                        
-                        # Check if overdue fine penalty was checked or unchecked
-                        include_fine_str = request.POST.get(f'include_fine_{head.id}', '1')
-                        take_fine = (include_fine_str != '0')
-                        effective_pending_fine = pending_fine if take_fine else 0.0
-                        max_head_due = pending_fee + effective_pending_fine
-                        
-                        if pending_fee > 0 or effective_pending_fine > 0:
-                            # Support Partial option for Bulk collection from editable head amount inputs
-                            custom_amt_str = request.POST.get(f'head_amount_{head.id}')
-                            if custom_amt_str is not None and str(custom_amt_str).strip() != '':
-                                try:
-                                    head_target_amt = float(custom_amt_str)
-                                except ValueError:
-                                    head_target_amt = max_head_due
-                            else:
+                        payments = StudentFeePayment.objects.filter(admission=admission, fee_head=head, is_cancelled=False).exclude(reference_no='ROLLOVER-DEMAND')
+                    
+                    paid_fee = sum(float(p.amount_paid) for p in payments)
+                    paid_fine = sum(float(p.fine_paid) for p in payments)
+                    
+                    # Approved refunds for this specific FeeType
+                    approved_head_refunds = sum(float(item.amount) for item in FeeRefundRequestItem.objects.filter(
+                        refund_request__admission=admission,
+                        refund_request__status='approved',
+                        fee_type=head.fee_type
+                    ))
+                    net_paid_fee = max(0.0, paid_fee - approved_head_refunds)
+                    
+                    head_discount = 0.0
+                    for p in payments:
+                        if p.remarks and '[Discount: ' in p.remarks:
+                            try:
+                                head_discount += float(p.remarks.split('[Discount: ')[1].split(']')[0])
+                            except Exception:
+                                pass
+                    
+                    effective_demand = max(0.0, discounted_amount - head_discount)
+                    pending_fee = max(0.0, effective_demand - net_paid_fee)
+                    pending_fine = max(0.0, fine_amt - paid_fine) if has_fine else 0.0
+                    
+                    # Check if overdue fine penalty was checked or unchecked
+                    include_fine_str = request.POST.get(f'include_fine_{head.id}', '1')
+                    take_fine = (include_fine_str != '0')
+                    effective_pending_fine = pending_fine if take_fine else 0.0
+                    max_head_due = pending_fee + effective_pending_fine
+                    
+                    if pending_fee > 0 or effective_pending_fine > 0:
+                        # Support Partial option for Bulk collection from editable head amount inputs
+                        custom_amt_str = request.POST.get(f'head_amount_{head.id}')
+                        if custom_amt_str is not None and str(custom_amt_str).strip() != '':
+                            try:
+                                head_target_amt = float(custom_amt_str)
+                            except ValueError:
                                 head_target_amt = max_head_due
-                                
-                            head_target_amt = max(0.0, min(head_target_amt, max_head_due))
+                        else:
+                            head_target_amt = max_head_due
                             
-                            if head_target_amt > 0:
-                                fine_val = min(effective_pending_fine, head_target_amt)
-                                amt_val = min(pending_fee, head_target_amt - fine_val)
-                                
-                                StudentFeePayment.objects.create(
-                                    admission=admission,
-                                    fee_head=head,
-                                    amount_paid=amt_val,
-                                    fine_paid=fine_val,
-                                    discount_amount=disc_val if success_count == 0 else 0.0,
-                                    discount_reason=discount_reason or (admission.discount_reason if disc_val > 0 else ""),
-                                    payment_mode=payment_mode,
-                                    reference_no=reference_no,
-                                    receipt_number=rcpt_no,
-                                    remarks=remarks,
-                                    payment_date=p_date
-                                )
-                                total_collected += (amt_val + fine_val)
-                                success_count += 1
+                        head_target_amt = max(0.0, min(head_target_amt, max_head_due))
+                        
+                        if head_target_amt > 0:
+                            fine_val = min(effective_pending_fine, head_target_amt)
+                            amt_val = min(pending_fee, head_target_amt - fine_val)
+                            
+                            StudentFeePayment.objects.create(
+                                admission=admission,
+                                fee_head=head,
+                                amount_paid=amt_val,
+                                fine_paid=fine_val,
+                                discount_amount=disc_val if success_count == 0 else 0.0,
+                                discount_reason=discount_reason or (admission.discount_reason if disc_val > 0 else ""),
+                                payment_mode=payment_mode,
+                                reference_no=reference_no,
+                                receipt_number=rcpt_no,
+                                remarks=remarks,
+                                payment_date=p_date
+                            )
+                            total_collected += (amt_val + fine_val)
+                            success_count += 1
                             
                     if success_count > 0:
                         from .models import log_activity
