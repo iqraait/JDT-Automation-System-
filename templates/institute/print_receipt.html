@@ -241,7 +241,7 @@
                         </div>
                         <div style="flex: 1; display: flex; align-items: baseline;">
                             <b style="white-space: nowrap;">Year/Sem :</b>&nbsp;
-                            <span class="dotted-line" style="flex: 1; min-width: 60px;">{{ year_sem|default:"--" }}</span>
+                            <span class="dotted-line" style="flex: 1; min-width: 60px;">{{ year_sem_display|default:year_sem|default:"--" }}</span>
                         </div>
                     </div>
                     <div><b>Courses :</b> <span class="dotted-line" style="min-width: 78%;">{{ course_name }}</span></div>
@@ -319,7 +319,7 @@
                         </div>
                         <div style="flex: 1; display: flex; align-items: baseline;">
                             <b style="white-space: nowrap;">Year/Sem :</b>&nbsp;
-                            <span class="dotted-line" style="flex: 1; min-width: 60px;">{{ year_sem|default:"--" }}</span>
+                            <span class="dotted-line" style="flex: 1; min-width: 60px;">{{ year_sem_display|default:year_sem|default:"--" }}</span>
                         </div>
                     </div>
                     <div><b>Courses :</b> <span class="dotted-line" style="min-width: 78%;">{{ course_name }}</span></div>

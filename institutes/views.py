@@ -5377,6 +5377,15 @@ def print_fee_receipt(request, receipt_number):
     course_name = admission.selected_course.name if admission.selected_course else (app.course.name if app and app.course else "")
     is_cancelled = any(p.is_cancelled for p in payments)
 
+    if year_sem and academic_year_name and academic_year_name not in year_sem:
+        year_sem_display = f"{year_sem} ({academic_year_name})"
+    elif year_sem:
+        year_sem_display = year_sem
+    elif academic_year_name:
+        year_sem_display = academic_year_name
+    else:
+        year_sem_display = "--"
+
     context = {
         'receipt_number': receipt_number,
         'payments': payments,
@@ -5391,7 +5400,9 @@ def print_fee_receipt(request, receipt_number):
         'amount_in_words': amount_in_words,
         'class_name': assigned_class_name,
         'assigned_class_name': assigned_class_name,
-        'year_sem': year_sem,
+        'year_sem': year_sem_display,
+        'year_sem_display': year_sem_display,
+        'raw_year_sem': year_sem,
         'course_name': course_name,
         'academic_year_name': academic_year_name,
         'is_cancelled': is_cancelled,
@@ -5529,8 +5540,11 @@ def due_report(request):
     due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
     
     # Support both date_from/date_to and due_date_from/due_date_to
+    today_str = datetime.date.today().strftime('%Y-%m-%d')
     due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
     due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
+    if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
+        due_date_to = today_str
     search_query = request.GET.get('q', '').strip()
     student_status = request.GET.get('student_status', 'active').strip().lower()
     
@@ -5738,6 +5752,7 @@ def due_report(request):
         'date_from': due_date_from,
         'date_to': due_date_to,
         'search_query': search_query,
+        'today_date': today_str,
         'active_tab': 'due_report'
     })
 
@@ -6529,11 +6544,22 @@ def export_fee_reports_excel(request):
     class_year_id = clean_id_param(request.GET.get('class_year_id'))
     fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
     fee_type_id = clean_id_param(request.GET.get('fee_type_id'))
-    date_from = request.GET.get('date_from', '')
-    date_to = request.GET.get('date_to', '')
+    due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
+    
+    # Support both date_from/date_to and due_date_from/due_date_to
+    due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
+    due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
+    if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
+        due_date_to = datetime.date.today().strftime('%Y-%m-%d')
+    date_from = request.GET.get('date_from', '').strip()
+    date_to = request.GET.get('date_to', '').strip()
+    search_query = request.GET.get('q', '').strip()
+    student_status = request.GET.get('student_status', 'active').strip().lower()
     
     # Filter admissions (Roster)
     admissions_qs = Admission.objects.filter(application__institute=institute)
+    if student_status and student_status != 'all' and student_status in ['active', 'warned', 'suspended', 'trashed']:
+        admissions_qs = admissions_qs.filter(status=student_status)
     if academic_year_id:
         admissions_qs = admissions_qs.filter(application__academic_year_id=academic_year_id)
     if course_id:
@@ -6544,10 +6570,17 @@ def export_fee_reports_excel(request):
         admissions_qs = admissions_qs.filter(assigned_class_year_id=class_year_id)
     if fee_category_id:
         admissions_qs = admissions_qs.filter(assigned_fee_category_id=fee_category_id)
-    if date_from:
-        admissions_qs = admissions_qs.filter(date_of_join__gte=date_from)
-    if date_to:
-        admissions_qs = admissions_qs.filter(date_of_join__lte=date_to)
+    if search_query:
+        search_filter = (
+            Q(registration_id__icontains=search_query) |
+            Q(register_number__icontains=search_query) |
+            Q(application__student__first_name__icontains=search_query) |
+            Q(application__student__last_name__icontains=search_query)
+        )
+        clean_q = search_query.upper().replace('APP-', '').strip()
+        if clean_q.isdigit():
+            search_filter |= Q(application__id=int(clean_q)) | Q(id=int(clean_q))
+        admissions_qs = admissions_qs.filter(search_filter)
         
     admissions = admissions_qs.select_related('application__student', 'assigned_class', 'assigned_class_year', 'assigned_fee_category')
     
@@ -6557,10 +6590,12 @@ def export_fee_reports_excel(request):
         ledger_payments = ledger_payments.filter(fee_head__fee_type_id=fee_type_id)
     if fee_category_id:
         ledger_payments = ledger_payments.filter(admission__assigned_fee_category_id=fee_category_id)
-    if date_from:
-        ledger_payments = ledger_payments.filter(payment_date__gte=date_from)
-    if date_to:
-        ledger_payments = ledger_payments.filter(payment_date__lte=date_to)
+    audit_date_from = date_from or due_date_from
+    audit_date_to = date_to or due_date_to
+    if audit_date_from:
+        ledger_payments = ledger_payments.filter(payment_date__gte=audit_date_from)
+    if audit_date_to:
+        ledger_payments = ledger_payments.filter(payment_date__lte=audit_date_to)
 
     wb = Workbook()
     ws = wb.active
@@ -6593,7 +6628,7 @@ def export_fee_reports_excel(request):
         else:
             ws.title = "Entire Fee Report"
             
-        headers = ['Register No', 'Student Name', 'Term & Class', 'Fee Category', 'Net Demand', 'Discount Concession', 'Reason of Discount', 'Paid Fees', 'Fines Collected', 'Pending Balance', 'Past Year Dues']
+        headers = ['Register No', 'Student Name', 'Term & Class', 'Fee Category', 'Net Demand', 'Discount Concession', 'Reason of Discount', 'Gross Paid', 'Approved Refunds', 'Net Collected', 'Pending Balance', 'Past Year Dues']
         ws.append(headers)
         
         for adm in admissions:
@@ -6612,6 +6647,14 @@ def export_fee_reports_excel(request):
                     heads = structure.heads.filter(is_active=True)
                     if fee_type_id:
                         heads = heads.filter(fee_type_id=fee_type_id)
+                    if due_date_from:
+                        heads = heads.filter(due_date__gte=due_date_from)
+                    if due_date_to:
+                        heads = heads.filter(due_date__lte=due_date_to)
+                        
+                    has_matching_heads = heads.exists()
+                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id):
+                        continue
                         
                     std_demand = 0.0
                     std_collected = 0.0
@@ -6636,6 +6679,8 @@ def export_fee_reports_excel(request):
                             discounted_amount = arrear_demand
                             discount_pct = 0
                             payments = StudentFeePayment.objects.filter(admission=adm, fee_head=head, is_cancelled=False).exclude(reference_no='ROLLOVER-DEMAND')
+                            if arrear_demand <= 0.01 and not payments.exists():
+                                continue
                         else:
                             if head.fee_type.is_discountable:
                                 discount_pct = adm.custom_discount_percentage if adm.custom_discount_percentage is not None else adm.assigned_fee_category.discount_percentage
@@ -6662,24 +6707,36 @@ def export_fee_reports_excel(request):
                         std_demand += effective_head_demand
                         std_collected += head_paid
                         std_fines += head_fines
-                        
-                    pending_fee = max(0.0, std_demand - std_collected)
+                    
+                    # Approved refunds for this student
+                    approved_refunds = FeeRefundRequest.objects.filter(admission=adm, status='approved')
+                    std_refunded = sum(float(r.amount) for r in approved_refunds)
+                    
+                    effective_demand = std_demand
+                    gross_paid = std_collected + std_fines
+                    net_collected = max(0.0, gross_paid - std_refunded)
+                    pending_fee = max(0.0, effective_demand - max(0.0, std_collected - std_refunded))
                     prev_due_total, _ = get_student_previous_year_dues(adm, adm.application.academic_year, institute)
                     
+                    if due_view_mode == 'has_prev_due' and prev_due_total <= 0.01:
+                        continue
+                    if due_view_mode == 'current_due_only' and pending_fee <= 0.01:
+                        continue
                     if report_type == 'roster' and (pending_fee <= 0 and prev_due_total <= 0):
                         continue # Skip fully paid students for outstanding roster
                         
-                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}"
+                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}" if adm.assigned_class else (adm.assigned_class_year.name if adm.assigned_class_year else '-')
                     ws.append([
                         adm.registration_id or '-',
                         adm.application.display_name,
                         class_term_str,
-                        adm.assigned_fee_category.name,
+                        adm.assigned_fee_category.name if adm.assigned_fee_category else '-',
                         std_demand,
                         std_discount,
                         adm.discount_reason or '-',
-                        std_collected,
-                        std_fines,
+                        gross_paid,
+                        std_refunded,
+                        net_collected,
                         pending_fee,
                         prev_due_total
                     ])
@@ -6706,11 +6763,20 @@ def export_fee_reports_pdf(request):
     class_year_id = clean_id_param(request.GET.get('class_year_id'))
     fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
     fee_type_id = clean_id_param(request.GET.get('fee_type_id'))
-    date_from = request.GET.get('date_from', '')
-    date_to = request.GET.get('date_to', '')
+    due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
+    due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
+    due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
+    if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
+        due_date_to = datetime.date.today().strftime('%Y-%m-%d')
+    date_from = request.GET.get('date_from', '').strip()
+    date_to = request.GET.get('date_to', '').strip()
+    search_query = request.GET.get('q', '').strip()
+    student_status = request.GET.get('student_status', 'active').strip().lower()
     
     # Filter admissions (Roster)
     admissions_qs = Admission.objects.filter(application__institute=institute)
+    if student_status and student_status != 'all' and student_status in ['active', 'warned', 'suspended', 'trashed']:
+        admissions_qs = admissions_qs.filter(status=student_status)
     if academic_year_id:
         admissions_qs = admissions_qs.filter(application__academic_year_id=academic_year_id)
     if course_id:
@@ -6721,12 +6787,19 @@ def export_fee_reports_pdf(request):
         admissions_qs = admissions_qs.filter(assigned_class_year_id=class_year_id)
     if fee_category_id:
         admissions_qs = admissions_qs.filter(assigned_fee_category_id=fee_category_id)
-    if date_from:
-        admissions_qs = admissions_qs.filter(date_of_join__gte=date_from)
-    if date_to:
-        admissions_qs = admissions_qs.filter(date_of_join__lte=date_to)
+    if search_query:
+        search_filter = (
+            Q(registration_id__icontains=search_query) |
+            Q(register_number__icontains=search_query) |
+            Q(application__student__first_name__icontains=search_query) |
+            Q(application__student__last_name__icontains=search_query)
+        )
+        clean_q = search_query.upper().replace('APP-', '').strip()
+        if clean_q.isdigit():
+            search_filter |= Q(application__id=int(clean_q)) | Q(id=int(clean_q))
+        admissions_qs = admissions_qs.filter(search_filter)
         
-    admissions = admissions_qs.select_related('application__student', 'assigned_class', 'assigned_class_year', 'assigned_fee_category')
+    admissions = list(admissions_qs.select_related('application__student', 'assigned_class', 'assigned_class_year', 'assigned_fee_category'))
     
     # Filter payments (Audit Log)
     ledger_payments = StudentFeePayment.objects.filter(admission__application__institute=institute).select_related('admission__application__student', 'fee_head__fee_type').order_by('-created_at')
@@ -6734,10 +6807,12 @@ def export_fee_reports_pdf(request):
         ledger_payments = ledger_payments.filter(fee_head__fee_type_id=fee_type_id)
     if fee_category_id:
         ledger_payments = ledger_payments.filter(admission__assigned_fee_category_id=fee_category_id)
-    if date_from:
-        ledger_payments = ledger_payments.filter(payment_date__gte=date_from)
-    if date_to:
-        ledger_payments = ledger_payments.filter(payment_date__lte=date_to)
+    audit_date_from = date_from or due_date_from
+    audit_date_to = date_to or due_date_to
+    if audit_date_from:
+        ledger_payments = ledger_payments.filter(payment_date__gte=audit_date_from)
+    if audit_date_to:
+        ledger_payments = ledger_payments.filter(payment_date__lte=audit_date_to)
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
@@ -6820,7 +6895,15 @@ def export_fee_reports_pdf(request):
                     heads = structure.heads.filter(is_active=True)
                     if fee_type_id:
                         heads = heads.filter(fee_type_id=fee_type_id)
+                    if due_date_from:
+                        heads = heads.filter(due_date__gte=due_date_from)
+                    if due_date_to:
+                        heads = heads.filter(due_date__lte=due_date_to)
                         
+                    has_matching_heads = heads.exists()
+                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id):
+                        continue
+
                     std_demand = 0.0
                     std_collected = 0.0
                     std_fines = 0.0
@@ -6844,6 +6927,8 @@ def export_fee_reports_pdf(request):
                             discounted_amount = arrear_demand
                             discount_pct = 0
                             payments = StudentFeePayment.objects.filter(admission=adm, fee_head=head, is_cancelled=False).exclude(reference_no='ROLLOVER-DEMAND')
+                            if arrear_demand <= 0.01 and not payments.exists():
+                                continue
                         else:
                             if head.fee_type.is_discountable:
                                 discount_pct = adm.custom_discount_percentage if adm.custom_discount_percentage is not None else adm.assigned_fee_category.discount_percentage
@@ -6870,22 +6955,33 @@ def export_fee_reports_pdf(request):
                         std_demand += effective_head_demand
                         std_collected += head_paid
                         std_fines += head_fines
-                        
-                    pending_fee = max(0.0, std_demand - std_collected)
+                    
+                    # Approved refunds for this student
+                    approved_refunds = FeeRefundRequest.objects.filter(admission=adm, status='approved')
+                    std_refunded = sum(float(r.amount) for r in approved_refunds)
+                    
+                    effective_demand = std_demand
+                    gross_paid = std_collected + std_fines
+                    net_collected = max(0.0, gross_paid - std_refunded)
+                    pending_fee = max(0.0, effective_demand - max(0.0, std_collected - std_refunded))
                     prev_due_total, _ = get_student_previous_year_dues(adm, adm.application.academic_year, institute)
                     
+                    if due_view_mode == 'has_prev_due' and prev_due_total <= 0.01:
+                        continue
+                    if due_view_mode == 'current_due_only' and pending_fee <= 0.01:
+                        continue
                     if report_type == 'roster' and (pending_fee <= 0 and prev_due_total <= 0):
                         continue
                         
-                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}"
+                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}" if adm.assigned_class else (adm.assigned_class_year.name if adm.assigned_class_year else '-')
                     data.append([
                         Paragraph(adm.registration_id or '-', cell_style),
                         Paragraph(adm.application.display_name, cell_style),
                         Paragraph(class_term_str, cell_style),
-                        Paragraph(adm.assigned_fee_category.name, cell_style),
+                        Paragraph(adm.assigned_fee_category.name if adm.assigned_fee_category else '-', cell_style),
                         Paragraph(f"₹{std_demand:.2f}", cell_style),
                         Paragraph(f"₹{std_discount:.2f}", cell_style),
-                        Paragraph(f"₹{std_collected:.2f}", cell_style),
+                        Paragraph(f"₹{gross_paid:.2f}", cell_style),
                         Paragraph(f"₹{std_fines:.2f}", cell_style),
                         Paragraph(f"₹{pending_fee:.2f}", cell_style),
                         Paragraph(f"₹{prev_due_total:.2f}", cell_style)

@@ -192,12 +192,15 @@ class FeeTypeAdmin(admin.ModelAdmin):
     search_fields = ['name']
 
 def advance_date_by_years(orig_date, years=1):
-    if not orig_date:
+    if not orig_date or not years:
+        return orig_date
+    new_year = orig_date.year + years
+    if new_year < 1 or new_year > 9999:
         return orig_date
     try:
-        return orig_date.replace(year=orig_date.year + years)
+        return orig_date.replace(year=new_year)
     except ValueError:
-        return orig_date.replace(year=orig_date.year + years, day=28)
+        return orig_date.replace(year=new_year, day=28)
 
 
 @admin.register(FeeStructure)
@@ -262,6 +265,14 @@ class FeeStructureAdmin(admin.ModelAdmin):
                 label="Auto Assign to Class Students",
                 help_text="If checked, automatically assigns this fee structure to all students in the selected class."
             )
+            advance_dates_by_years = forms.IntegerField(
+                initial=0,
+                min_value=-50,
+                max_value=50,
+                required=False,
+                label="Advance Fee Dates By (Years)",
+                help_text="Number of years to advance (e.g. 1, 2) or decrement (e.g. -1, -2) start_date and due_date in Fee Heads (0 to keep same dates)"
+            )
  
         if request.method == 'POST':
             form = DuplicateForm(request.POST)
@@ -273,6 +284,7 @@ class FeeStructureAdmin(admin.ModelAdmin):
                 class_year = form.cleaned_data['class_year']
                 fee_category = form.cleaned_data['fee_category']
                 auto_assign = form.cleaned_data.get('auto_assign', False)
+                adv_years = form.cleaned_data.get('advance_dates_by_years') or 0
  
                 # Check unique_together constraint
                 exists = FeeStructure.objects.filter(
@@ -300,12 +312,14 @@ class FeeStructureAdmin(admin.ModelAdmin):
                         new_struct.assign_to_class_students()
                     # Copy FeeHead objects
                     for head in obj.heads.all():
+                        new_start = advance_date_by_years(head.start_date, adv_years)
+                        new_due = advance_date_by_years(head.due_date, adv_years)
                         FeeHead.objects.create(
                             fee_structure=new_struct,
                             fee_type=head.fee_type,
                             amount=head.amount,
-                            start_date=head.start_date,
-                            due_date=head.due_date,
+                            start_date=new_start,
+                            due_date=new_due,
                             fine_amount=head.fine_amount,
                             is_active=head.is_active
                         )
@@ -372,16 +386,22 @@ class FeeStructureAdmin(admin.ModelAdmin):
             )
             advance_dates_by_years = forms.IntegerField(
                 initial=1,
-                min_value=0,
-                max_value=10,
+                min_value=-50,
+                max_value=50,
                 label="Advance Fee Dates By (Years)",
-                help_text="Number of years to advance start_date and due_date in Fee Heads (default: 1)"
+                help_text="Number of years to advance (e.g. 1, 2) or decrement (e.g. -1, -2) start_date and due_date in Fee Heads (default: 1)"
             )
             skip_existing = forms.BooleanField(
                 initial=True,
                 required=False,
                 label="Skip Existing Structures",
                 help_text="If checked, skip any fee structure that already exists in the target year/institute"
+            )
+            auto_assign = forms.BooleanField(
+                required=False,
+                initial=False,
+                label="Auto Assign to Class Students",
+                help_text="If checked, automatically assigns newly created fee structures to all students in the selected class."
             )
 
         if request.method == 'POST':
@@ -393,6 +413,7 @@ class FeeStructureAdmin(admin.ModelAdmin):
                 target_inst = form.cleaned_data['target_institute']
                 adv_years = form.cleaned_data['advance_dates_by_years']
                 skip_exist = form.cleaned_data['skip_existing']
+                auto_assign = form.cleaned_data.get('auto_assign', False)
 
                 if source_year == target_year and (source_inst == target_inst or not target_inst):
                     form.add_error(None, "Source and Target cannot be identical without a different Target Institute.")
@@ -430,8 +451,11 @@ class FeeStructureAdmin(admin.ModelAdmin):
                                 course=struct.course,
                                 class_obj=struct.class_obj,
                                 class_year=struct.class_year,
-                                fee_category=struct.fee_category
+                                fee_category=struct.fee_category,
+                                auto_assign=auto_assign
                             )
+                            if auto_assign:
+                                new_struct.assign_to_class_students()
                             created_count += 1
 
                             for head in struct.heads.all():
@@ -490,10 +514,20 @@ class FeeStructureAdmin(admin.ModelAdmin):
                 label="Target Institute"
             )
             advance_dates_by_years = forms.IntegerField(
-                initial=1, min_value=0, max_value=10, label="Advance Fee Dates By (Years)"
+                initial=1,
+                min_value=-50,
+                max_value=50,
+                label="Advance Fee Dates By (Years)",
+                help_text="Number of years to advance (e.g. 1, 2) or decrement (e.g. -1, -2) start_date and due_date in Fee Heads (default: 1)"
             )
             skip_existing = forms.BooleanField(
                 initial=True, required=False, label="Skip Existing Structures"
+            )
+            auto_assign = forms.BooleanField(
+                required=False,
+                initial=False,
+                label="Auto Assign to Class Students",
+                help_text="If checked, automatically assigns newly created fee structures to all students in the selected class."
             )
 
         if 'apply' in request.POST:
@@ -503,6 +537,7 @@ class FeeStructureAdmin(admin.ModelAdmin):
                 target_inst = form.cleaned_data['target_institute']
                 adv_years = form.cleaned_data['advance_dates_by_years']
                 skip_exist = form.cleaned_data['skip_existing']
+                auto_assign = form.cleaned_data.get('auto_assign', False)
 
                 created_count = 0
                 skipped_count = 0
@@ -530,8 +565,11 @@ class FeeStructureAdmin(admin.ModelAdmin):
                         course=struct.course,
                         class_obj=struct.class_obj,
                         class_year=struct.class_year,
-                        fee_category=struct.fee_category
+                        fee_category=struct.fee_category,
+                        auto_assign=auto_assign
                     )
+                    if auto_assign:
+                        new_struct.assign_to_class_students()
                     created_count += 1
 
                     for head in struct.heads.all():
