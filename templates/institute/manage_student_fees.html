@@ -37,7 +37,7 @@
     </div>
 
     <!-- PREVIOUS YEAR DUES WARNING BANNER -->
-    {% if previous_dues_total > 0 or is_previous_year and total_pending > 0 %}
+    {% if is_previous_year and total_pending > 0.01 %}
     <div class="p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-50 to-orange-50 border-2 border-amber-400/80 shadow-md shadow-amber-500/10 space-y-3">
         <div class="flex items-start justify-between gap-4">
             <div class="flex items-start gap-3.5">
@@ -47,36 +47,39 @@
                 <div>
                     <div class="flex items-center gap-2">
                         <span class="px-2 py-0.5 bg-amber-600 text-white font-bold text-[10px] uppercase tracking-wider rounded">Arrears Warning</span>
-                        <h4 class="text-base font-black text-amber-950">{% if is_previous_year %}Viewing Past Session: {{ active_academic_year.name }}{% else %}Outstanding Dues from Previous Academic Sessions{% endif %}</h4>
+                        <h4 class="text-base font-black text-amber-950">Viewing Past Session: {{ active_academic_year.name }}</h4>
                     </div>
                     <p class="text-xs text-amber-900 mt-1">
-                        {% if is_previous_year %}
                         This student has uncleared dues totaling <strong class="font-mono text-sm text-amber-950">₹{{ total_pending|floatformat:2 }}</strong> in this previous academic year. Current active year: <strong class="text-blue-700">{{ current_academic_year.name }}</strong> (Existing due: ₹{{ current_year_due|floatformat:2 }}).
-                        {% else %}
-                        This student has uncleared dues totaling <strong class="font-mono text-sm text-amber-950">₹{{ previous_dues_total|floatformat:2 }}</strong> from previous academic years.
-                        {% endif %}
                     </p>
-                    {% if prev_year_dues_list %}
-                    <div class="flex flex-wrap gap-2 mt-2">
-                        {% for pd in prev_year_dues_list %}
-                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/80 border border-amber-200 text-amber-900 rounded-lg text-xs font-semibold">
-                            <span>{{ pd.year }} ({{ pd.head }}):</span>
-                            <strong class="font-mono text-red-600">₹{{ pd.due|floatformat:2 }}</strong>
-                        </span>
-                        {% endfor %}
-                    </div>
-                    {% endif %}
                 </div>
             </div>
             <div class="flex flex-col sm:flex-row items-end gap-2">
-                {% if is_previous_year and total_pending > 0 %}
                 <button type="button" 
                     onclick="openTransferModal('{{ admission.id }}', '{{ admission.application.display_name|escapejs }}', '{{ admission.registration_id|default:admission.register_number|default:admission.id }}', '{{ admission.selected_course.name|escapejs }}', '{{ admission.assigned_class.name|default:'--'|escapejs }}', {{ total_pending }}, {{ current_year_due }}, '{{ active_academic_year.name|escapejs }}', '{{ current_academic_year.name|escapejs }}', '{{ active_academic_year.id }}')"
                     class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center gap-1.5">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
                     <span>Transfer Dues to Current Year</span>
                 </button>
-                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% elif not is_previous_year and previous_dues_total > 0.01 %}
+    <div class="p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-50 to-orange-50 border-2 border-amber-400/80 shadow-md shadow-amber-500/10 space-y-3">
+        <div class="flex items-start justify-between gap-4">
+            <div class="flex items-start gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center flex-shrink-0 shadow-md shadow-amber-500/20">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 bg-amber-600 text-white font-bold text-[10px] uppercase tracking-wider rounded">Arrears Warning</span>
+                        <h4 class="text-base font-black text-amber-950">Outstanding Dues from Previous Academic Sessions</h4>
+                    </div>
+                    <p class="text-xs text-amber-900 mt-1">
+                        This student has uncleared dues totaling <strong class="font-mono text-sm text-amber-950">₹{{ previous_dues_total|floatformat:2 }}</strong> from previous academic years.
+                    </p>
+                </div>
             </div>
         </div>
     </div>

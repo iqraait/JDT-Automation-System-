@@ -4327,6 +4327,15 @@ def group_payments_by_receipt(payments_qs):
                 if adm.assigned_fee_category:
                     fee_cat_name = adm.assigned_fee_category.name
 
+            if payment.fee_head and payment.fee_head.fee_structure:
+                fs = payment.fee_head.fee_structure
+                if fs.class_year:
+                    class_year_name = fs.class_year.name
+                if fs.class_obj:
+                    class_name = fs.class_obj.name
+                if fs.fee_category:
+                    fee_cat_name = fs.fee_category.name
+
             receipt_dict[rcpt_id] = {
                 'receipt_number': rcpt_id,
                 'admission': payment.admission,
@@ -4537,6 +4546,7 @@ def cancel_fee_receipt(request, receipt_number):
 def get_student_previous_year_dues(admission, current_academic_year, institute):
     """
     Computes total previous year dues and a detailed item breakdown for a student.
+    Only checks academic years chronologically prior to current_academic_year.
     Excludes the active/current academic year and any heads that are 'Previous Year Dues / Arrears'.
     """
     total_prev_due = 0.0
@@ -4545,8 +4555,14 @@ def get_student_previous_year_dues(admission, current_academic_year, institute):
     if not admission or not current_academic_year or not admission.selected_course:
         return 0.0, []
         
-    other_years = AcademicYear.objects.filter(institute=institute).exclude(id=current_academic_year.id)
-    if not other_years.exists():
+    all_inst_years = list(AcademicYear.objects.filter(institute=institute).order_by('start_date', 'id'))
+    curr_idx = next((i for i, y in enumerate(all_inst_years) if y.id == current_academic_year.id), None)
+    if curr_idx is not None:
+        other_years = all_inst_years[:curr_idx]
+    else:
+        other_years = [y for y in all_inst_years if y.start_date < current_academic_year.start_date]
+
+    if not other_years:
         return 0.0, []
 
     from academics.models import StudentAcademicYearFee
@@ -4554,13 +4570,20 @@ def get_student_previous_year_dues(admission, current_academic_year, institute):
         prev_year_fee = StudentAcademicYearFee.objects.filter(admission=admission, academic_year=prev_yr).first()
         prev_cat = prev_year_fee.assigned_fee_category if prev_year_fee else admission.assigned_fee_category
         prev_disc = prev_year_fee.custom_discount_percentage if (prev_year_fee and prev_year_fee.custom_discount_percentage is not None) else admission.custom_discount_percentage
+        prev_cls = prev_year_fee.assigned_class if (prev_year_fee and prev_year_fee.assigned_class) else admission.assigned_class
+        prev_cy = prev_year_fee.assigned_class_year if (prev_year_fee and prev_year_fee.assigned_class_year) else admission.assigned_class_year
 
         prev_struct = FeeStructure.objects.filter(
             academic_year=prev_yr,
             institute=institute,
             course=admission.selected_course,
             fee_category=prev_cat
-        ).first()
+        )
+        if prev_cls:
+            prev_struct = prev_struct.filter(class_obj=prev_cls)
+        if prev_cy:
+            prev_struct = prev_struct.filter(class_year=prev_cy)
+        prev_struct = prev_struct.first()
         
         if prev_struct:
             for phead in prev_struct.heads.filter(is_active=True).exclude(fee_type__name="Previous Year Dues / Arrears"):
@@ -5077,8 +5100,8 @@ def manage_student_fees(request, admission_id):
                 total_pending += max(0.0, pending_fee)
                 total_fine += paid_fine
 
-    # Calculate previous year dues if any using unified helper
-    previous_dues_total, prev_year_dues_list = get_student_previous_year_dues(admission, active_academic_year, institute)
+    # Calculate previous year dues if any using unified helper (relative to active ongoing academic year)
+    previous_dues_total, prev_year_dues_list = get_student_previous_year_dues(admission, current_academic_year, institute)
 
     # Total discounts given
     total_discounts_given = sum(item.get('head_discount', 0.0) for item in fee_heads_data)
@@ -5194,7 +5217,10 @@ def collect_student_fee(request, admission_id, head_id):
 
             if amt_val <= 0 and fine_val <= 0 and disc_val <= 0:
                 messages.warning(request, "No fee amount or fine was selected for collection.")
-                return redirect('manage_student_fees', admission_id=admission_id)
+                redirect_url = reverse('manage_student_fees', args=[admission_id])
+                if head.fee_structure and head.fee_structure.academic_year:
+                    redirect_url += f"?academic_year_id={head.fee_structure.academic_year.id}"
+                return redirect(redirect_url)
             
             inst = admission.application.institute if admission.application else admission.selected_course.institute
             rcpt_no = manual_rcpt_no if manual_rcpt_no else generate_receipt_number(inst)
@@ -5241,7 +5267,10 @@ def collect_student_fee(request, admission_id, head_id):
         except Exception as e:
             messages.error(request, f"Error processing payment: {str(e)}")
             
-    return redirect('manage_student_fees', admission_id=admission_id)
+    redirect_url = reverse('manage_student_fees', args=[admission_id])
+    if head.fee_structure and head.fee_structure.academic_year:
+        redirect_url += f"?academic_year_id={head.fee_structure.academic_year.id}"
+    return redirect(redirect_url)
 
 
 @login_required
@@ -5252,7 +5281,17 @@ def print_fee_receipt(request, receipt_number):
 
     payments = StudentFeePayment.objects.filter(
         receipt_number=receipt_number
-    ).select_related('admission__application__student', 'admission__selected_course', 'admission__assigned_class', 'admission__assigned_class_year', 'fee_head__fee_type')
+    ).select_related(
+        'admission__application__student',
+        'admission__selected_course',
+        'admission__assigned_class',
+        'admission__assigned_class_year',
+        'fee_head__fee_type',
+        'fee_head__fee_structure__class_year',
+        'fee_head__fee_structure__class_obj',
+        'fee_head__fee_structure__fee_category',
+        'fee_head__fee_structure__academic_year'
+    )
 
     if institute:
         payments = payments.filter(
@@ -5299,8 +5338,42 @@ def print_fee_receipt(request, receipt_number):
     total_ps = int(round((grand_total - total_rs) * 100))
     amount_in_words = num_to_words(grand_total)
 
-    assigned_class_name = admission.assigned_class.name if admission.assigned_class else (admission.selected_course.name if admission.selected_course else (app.course.name if app and app.course else ""))
-    year_sem = admission.assigned_class_year.name if admission.assigned_class_year else (admission.joining_period.name if admission.joining_period else "")
+    collected_class_years = []
+    collected_classes = []
+    collected_academic_years = []
+    for p in payments:
+        if p.fee_head and p.fee_head.fee_structure:
+            fs = p.fee_head.fee_structure
+            if fs.class_year and fs.class_year.name and fs.class_year.name not in collected_class_years:
+                collected_class_years.append(fs.class_year.name)
+            if fs.class_obj and fs.class_obj.name and fs.class_obj.name not in collected_classes:
+                collected_classes.append(fs.class_obj.name)
+            if fs.academic_year and fs.academic_year.name and fs.academic_year.name not in collected_academic_years:
+                collected_academic_years.append(fs.academic_year.name)
+
+    if collected_class_years:
+        year_sem = ", ".join(collected_class_years)
+    elif admission.assigned_class_year:
+        year_sem = admission.assigned_class_year.name
+    elif admission.joining_period:
+        year_sem = admission.joining_period.name
+    else:
+        year_sem = ""
+
+    if collected_classes:
+        assigned_class_name = ", ".join(collected_classes)
+    elif admission.assigned_class:
+        assigned_class_name = admission.assigned_class.name
+    elif admission.selected_course:
+        assigned_class_name = admission.selected_course.name
+    elif app and app.course:
+        assigned_class_name = app.course.name
+    else:
+        assigned_class_name = ""
+
+    academic_year_name = ", ".join(collected_academic_years) if collected_academic_years else (
+        app.academic_year.name if app and app.academic_year else ""
+    )
     course_name = admission.selected_course.name if admission.selected_course else (app.course.name if app and app.course else "")
     is_cancelled = any(p.is_cancelled for p in payments)
 
@@ -5320,6 +5393,7 @@ def print_fee_receipt(request, receipt_number):
         'assigned_class_name': assigned_class_name,
         'year_sem': year_sem,
         'course_name': course_name,
+        'academic_year_name': academic_year_name,
         'is_cancelled': is_cancelled,
         'payment_date': first_payment.payment_date,
         'payment_mode': first_payment.get_payment_mode_display(),
@@ -6257,35 +6331,32 @@ def collect_multiple_fees(request, admission_id):
             else:
                 p_date = datetime.date.today()
                 
-            if active_class and admission.assigned_class_year and admission.assigned_fee_category:
-                structure = FeeStructure.objects.filter(
-                    academic_year=admission.application.academic_year,
-                    institute=get_current_institute(request),
-                    course=admission.selected_course,
-                    class_obj=active_class,
-                    class_year=admission.assigned_class_year,
-                    fee_category=admission.assigned_fee_category
-                ).first()
+            heads = FeeHead.objects.filter(id__in=head_ids, is_active=True).select_related('fee_structure__academic_year', 'fee_structure__fee_category', 'fee_type')
+            if heads.exists():
+                inst = admission.application.institute if admission.application else (admission.selected_course.institute if admission.selected_course else get_current_institute(request))
+                rcpt_no = manual_rcpt_no if manual_rcpt_no else generate_receipt_number(inst)
                 
-                if structure:
-                    inst = admission.application.institute if admission.application else (admission.selected_course.institute if admission.selected_course else get_current_institute(request))
-                    rcpt_no = manual_rcpt_no if manual_rcpt_no else generate_receipt_number(inst)
-                    heads = structure.heads.filter(id__in=head_ids, is_active=True)
+                if disc_val > 0 or discount_reason:
+                    if disc_val > 0:
+                        remarks = f"{remarks} [Discount: {disc_val:.2f}]".strip()
+                        admission.discount_amount = float(admission.discount_amount or 0.0) + disc_val
+                    if discount_reason:
+                        admission.discount_reason = discount_reason
+                    admission.save()
+                
+                from academics.models import StudentAcademicYearFee
+                for head in heads:
+                    fs = head.fee_structure
+                    ay = fs.academic_year if fs else None
+                    ay_fee = StudentAcademicYearFee.objects.filter(admission=admission, academic_year=ay).first() if ay else None
+                    custom_disc = ay_fee.custom_discount_percentage if (ay_fee and ay_fee.custom_discount_percentage is not None) else admission.custom_discount_percentage
+                    cat_obj = ay_fee.assigned_fee_category if ay_fee else (fs.fee_category if fs else admission.assigned_fee_category)
                     
-                    if disc_val > 0 or discount_reason:
-                        if disc_val > 0:
-                            remarks = f"{remarks} [Discount: {disc_val:.2f}]".strip()
-                            admission.discount_amount = float(admission.discount_amount or 0.0) + disc_val
-                        if discount_reason:
-                            admission.discount_reason = discount_reason
-                        admission.save()
-                    
-                    for head in heads:
-                        if head.fee_type.is_discountable:
-                            discount_pct = admission.custom_discount_percentage if admission.custom_discount_percentage is not None else admission.assigned_fee_category.discount_percentage
-                            discount_pct = discount_pct or 0
-                        else:
-                            discount_pct = 0
+                    if head.fee_type.is_discountable:
+                        discount_pct = custom_disc if custom_disc is not None else (cat_obj.discount_percentage if cat_obj else 0)
+                        discount_pct = discount_pct or 0
+                    else:
+                        discount_pct = 0
                             
                         discounted_amount = float(head.amount) * (1 - float(discount_pct) / 100)
                         
@@ -6355,7 +6426,14 @@ def collect_multiple_fees(request, admission_id):
         except Exception as e:
             messages.error(request, f"Error processing bulk collection: {str(e)}")
             
-    return redirect('manage_student_fees', admission_id=admission_id)
+    redirect_url = reverse('manage_student_fees', args=[admission_id])
+    first_h = heads.first() if 'heads' in locals() and heads.exists() else None
+    if first_h and first_h.fee_structure and first_h.fee_structure.academic_year:
+        redirect_url += f"?academic_year_id={first_h.fee_structure.academic_year.id}"
+    elif request.POST.get('academic_year_id') or request.GET.get('academic_year_id'):
+        ay_id = request.POST.get('academic_year_id') or request.GET.get('academic_year_id')
+        redirect_url += f"?academic_year_id={ay_id}"
+    return redirect(redirect_url)
 
 
 # =========================
