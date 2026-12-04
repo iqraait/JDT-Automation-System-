@@ -213,18 +213,18 @@ class FeeStructureAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
         from django.contrib import messages
-        if obj.auto_assign and obj.class_obj:
+        if obj.auto_assign and obj.class_obj and obj.class_year and obj.fee_category:
             count = obj.assign_to_class_students()
             if count > 0:
                 self.message_user(
                     request,
-                    f"Auto-assigned fee structure ({obj.class_year.name} - {obj.fee_category.name}) to {count} student(s) in {obj.class_obj.name}.",
+                    f"Auto-assigned fee structure ({obj.class_year.name} - {obj.fee_category.name}) to {count} matching student(s) in {obj.class_obj.name} ({obj.class_year.name}).",
                     level=messages.SUCCESS
                 )
             else:
                 self.message_user(
                     request,
-                    f"Fee structure saved with Auto-Assign enabled, but no active student(s) found in {obj.class_obj.name} matching this criteria.",
+                    f"Fee structure saved with Auto-Assign enabled, but no active student(s) found in {obj.class_obj.name} ({obj.class_year.name}) matching category {obj.fee_category.name}.",
                     level=messages.WARNING
                 )
 

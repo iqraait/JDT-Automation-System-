@@ -400,15 +400,18 @@ class FeeStructure(models.Model):
         return f"{self.course.name} - {self.class_obj.name} ({self.class_year.name}) - {self.fee_category.name}"
 
     def assign_to_class_students(self):
-        """Auto-assigns this fee structure's class_year and fee_category to all active students in class_obj."""
-        if not self.class_obj:
+        """Auto-assigns this fee structure only to active students matching this exact class, class_year, and fee_category (or unassigned category) without altering students' class/semester."""
+        if not self.class_obj or not self.class_year or not self.fee_category:
             return 0
         from applications.models import Admission
         from django.db.models import Q
         admissions_qs = Admission.objects.filter(
-            status='active'
+            status='active',
+            assigned_class_year=self.class_year,
         ).filter(
-            Q(assigned_class=self.class_obj) | Q(assigned_class_year__class_obj=self.class_obj)
+            Q(assigned_class=self.class_obj) | Q(assigned_class__isnull=True)
+        ).filter(
+            Q(assigned_fee_category=self.fee_category) | Q(assigned_fee_category__isnull=True)
         )
         if self.course:
             admissions_qs = admissions_qs.filter(selected_course=self.course)
@@ -422,7 +425,6 @@ class FeeStructure(models.Model):
             )
         return admissions_qs.update(
             assigned_class=self.class_obj,
-            assigned_class_year=self.class_year,
             assigned_fee_category=self.fee_category
         )
 
