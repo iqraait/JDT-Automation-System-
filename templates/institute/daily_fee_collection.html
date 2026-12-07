@@ -190,7 +190,7 @@
                     <tr class="transition duration-150 {% if r.is_cancelled %}bg-red-50/70 border-l-4 border-red-500 hover:bg-red-100/60{% else %}hover:bg-slate-50/60{% endif %}">
                         {% if user.is_superuser or user_privileges.perm_delete_fee_collection %}
                         <td class="py-3 px-3 text-center">
-                            <input type="checkbox" name="selected_receipts" value="{{ r.receipt_number }}" form="bulkDeleteForm" class="receipt-select-chk w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500 cursor-pointer">
+                            <input type="checkbox" name="selected_receipts" value="{{ r.receipt_number }}||{{ r.admission.id }}" form="bulkDeleteForm" class="receipt-select-chk w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500 cursor-pointer">
                         </td>
                         {% endif %}
                         <td class="py-3 px-3.5 md:py-3.5 md:px-4">
@@ -236,7 +236,7 @@
                         </td>
                         <td class="py-3 px-3.5 md:py-3.5 md:px-4 text-center">
                             <div class="inline-flex items-center gap-1.5">
-                                <a href="{% url 'print_fee_receipt' r.receipt_number %}" target="_blank" class="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 font-bold text-xs rounded-xl border border-blue-200 transition shadow-xs inline-flex items-center gap-1">
+                                <a href="{% url 'print_fee_receipt' r.receipt_number %}?admission_id={{ r.admission.id }}" target="_blank" class="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 font-bold text-xs rounded-xl border border-blue-200 transition shadow-xs inline-flex items-center gap-1">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
                                     Print
                                 </a>
@@ -247,6 +247,7 @@
                                 <form method="post" action="{% url 'delete_fee_collection' %}" class="inline" onsubmit="return confirm('Are you sure you want to cancel/delete receipt {{ r.receipt_number }}? This will mark it as cancelled and restore student outstanding dues.');">
                                     {% csrf_token %}
                                     <input type="hidden" name="receipt_number" value="{{ r.receipt_number }}">
+                                    <input type="hidden" name="admission_id" value="{{ r.admission.id }}">
                                     <button type="submit" title="Cancel/Delete Collection & Restore Dues" class="px-2 py-1.5 bg-red-50 hover:bg-red-600 hover:text-white text-red-600 border border-red-200 font-bold text-xs rounded-xl transition shadow-xs inline-flex items-center gap-1">
                                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
                                         Delete

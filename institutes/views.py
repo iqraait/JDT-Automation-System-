@@ -4310,7 +4310,8 @@ def group_payments_by_receipt(payments_qs):
     
     for payment in payments_qs:
         rcpt_id = payment.receipt_number or f"REC-{payment.id}"
-        if rcpt_id not in receipt_dict:
+        group_key = (rcpt_id, payment.admission_id, payment.is_cancelled)
+        if group_key not in receipt_dict:
             adm = payment.admission
             class_name = "--"
             class_year_name = "--"
@@ -4336,9 +4337,10 @@ def group_payments_by_receipt(payments_qs):
                 if fs.fee_category:
                     fee_cat_name = fs.fee_category.name
 
-            receipt_dict[rcpt_id] = {
+            receipt_dict[group_key] = {
                 'receipt_number': rcpt_id,
                 'admission': payment.admission,
+                'admission_id': payment.admission_id,
                 'class_name': class_name,
                 'class_year_name': class_year_name,
                 'fee_category_name': fee_cat_name,
@@ -4359,9 +4361,9 @@ def group_payments_by_receipt(payments_qs):
                 'discount_reason': getattr(payment, 'discount_reason', '') or getattr(payment.admission, 'discount_reason', '') or '',
                 'grand_total': 0.0,
             }
-            receipt_order.append(rcpt_id)
+            receipt_order.append(group_key)
         
-        g = receipt_dict[rcpt_id]
+        g = receipt_dict[group_key]
         if payment.is_cancelled:
             g['is_cancelled'] = True
             g['cancelled_at'] = payment.cancelled_at
@@ -4516,10 +4518,13 @@ def cancel_fee_receipt(request, receipt_number):
     institute = get_current_institute(request)
     if request.method == 'POST':
         reason = request.POST.get('cancellation_reason', 'Cancelled by administrator').strip()
+        admission_id = clean_id_param(request.POST.get('admission_id') or request.GET.get('admission_id'))
         payments = StudentFeePayment.objects.filter(
             receipt_number=receipt_number,
             admission__application__institute=institute
         )
+        if admission_id:
+            payments = payments.filter(admission_id=admission_id)
         if payments.exists():
             payments.update(
                 is_cancelled=True,
@@ -5299,6 +5304,17 @@ def print_fee_receipt(request, receipt_number):
         )
     elif getattr(request.user, 'role', '') == 'student':
         payments = payments.filter(admission__application__student=request.user)
+
+    admission_id = clean_id_param(request.GET.get('admission_id'))
+    if admission_id:
+        payments = payments.filter(admission_id=admission_id)
+    else:
+        first_adm_id = payments.values_list('admission_id', flat=True).first()
+        if first_adm_id:
+            payments = payments.filter(admission_id=first_adm_id)
+
+    if payments.filter(is_cancelled=False).exists():
+        payments = payments.filter(is_cancelled=False)
 
     if not payments.exists():
         messages.error(request, f"Receipt #{receipt_number} not found.")
@@ -7431,23 +7447,39 @@ def delete_fee_collection(request):
 
     institute = get_current_institute(request)
     receipt_number = request.POST.get('receipt_number')
+    admission_id = clean_id_param(request.POST.get('admission_id'))
     selected_receipts = request.POST.getlist('selected_receipts')
     payment_id = request.POST.get('payment_id')
 
-    receipts_to_delete = set()
+    payments_qs = StudentFeePayment.objects.none()
+    q_filter = Q()
+    has_filter = False
+
     if receipt_number and receipt_number.strip():
-        receipts_to_delete.add(receipt_number.strip())
+        if admission_id:
+            q_filter |= Q(receipt_number=receipt_number.strip(), admission_id=admission_id)
+        else:
+            q_filter |= Q(receipt_number=receipt_number.strip())
+        has_filter = True
+
     if selected_receipts:
         for r in selected_receipts:
             if r and r.strip():
-                receipts_to_delete.add(r.strip())
+                raw = r.strip()
+                if '||' in raw:
+                    rcpt_part, adm_part = raw.split('||', 1)
+                    adm_clean = clean_id_param(adm_part)
+                    if rcpt_part.strip() and adm_clean:
+                        q_filter |= Q(receipt_number=rcpt_part.strip(), admission_id=adm_clean)
+                        has_filter = True
+                        continue
+                q_filter |= Q(receipt_number=raw)
+                has_filter = True
 
-    payments_qs = StudentFeePayment.objects.none()
-    if receipts_to_delete:
+    if has_filter:
         payments_qs = StudentFeePayment.objects.filter(
-            admission__application__institute=institute,
-            receipt_number__in=receipts_to_delete
-        )
+            admission__application__institute=institute
+        ).filter(q_filter)
     elif payment_id:
         payments_qs = StudentFeePayment.objects.filter(
             admission__application__institute=institute,

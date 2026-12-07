@@ -138,7 +138,7 @@
                     {% else %}
                     <span class="text-base font-black text-emerald-600">₹ {{ item.amount|floatformat:0 }}</span>
                     {% if item.receipt_number %}
-                    <a href="{% url 'print_fee_receipt' item.receipt_number %}" target="_blank" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold rounded-xl shadow-sm text-[11px]">
+                    <a href="{% url 'print_fee_receipt' item.receipt_number %}?admission_id={{ admission.id }}" target="_blank" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold rounded-xl shadow-sm text-[11px]">
                         🧾 Receipt PDF
                     </a>
                     {% endif %}
