@@ -4251,6 +4251,23 @@ def generate_receipt_number(institute=None):
     return f"{raw_code}/{max_num + 1}"
 
 
+def find_duplicate_institute_receipt(institute, receipt_number):
+    """
+    Returns an existing active (non-cancelled) StudentFeePayment in the same institute
+    that already uses `receipt_number` (case-insensitive, trimmed), or None if unique.
+    """
+    if not institute or not receipt_number:
+        return None
+    rcpt_clean = str(receipt_number).strip()
+    if not rcpt_clean:
+        return None
+    return StudentFeePayment.objects.filter(
+        Q(admission__application__institute=institute) | Q(admission__selected_course__institute=institute),
+        receipt_number__iexact=rcpt_clean,
+        is_cancelled=False,
+    ).select_related('admission__application').first()
+
+
 def ensure_receipt_numbers():
     # 1. Normalize any legacy TRF- or DEMAND-TRF- receipt numbers to institute code format (e.g. TT/3)
     legacy_trf = StudentFeePayment.objects.filter(
@@ -5228,6 +5245,19 @@ def collect_student_fee(request, admission_id, head_id):
                 return redirect(redirect_url)
             
             inst = admission.application.institute if admission.application else admission.selected_course.institute
+            if manual_rcpt_no:
+                existing_pay = find_duplicate_institute_receipt(inst, manual_rcpt_no)
+                if existing_pay:
+                    existing_name = existing_pay.admission.application.display_name if existing_pay.admission and existing_pay.admission.application else "another student"
+                    existing_reg = existing_pay.admission.registration_id if existing_pay.admission else ""
+                    messages.error(
+                        request,
+                        f"Duplicate Receipt Number: '#{manual_rcpt_no}' is already used in {inst.name} (Student: {existing_name}{f' - ID: {existing_reg}' if existing_reg else ''}). Please enter a unique receipt number."
+                    )
+                    redirect_url = reverse('manage_student_fees', args=[admission_id])
+                    if head.fee_structure and head.fee_structure.academic_year:
+                        redirect_url += f"?academic_year_id={head.fee_structure.academic_year.id}"
+                    return redirect(redirect_url)
             rcpt_no = manual_rcpt_no if manual_rcpt_no else generate_receipt_number(inst)
             
             if payment_date_str:
@@ -6365,6 +6395,23 @@ def collect_multiple_fees(request, admission_id):
             heads = FeeHead.objects.filter(id__in=head_ids, is_active=True).select_related('fee_structure__academic_year', 'fee_structure__fee_category', 'fee_type')
             if heads.exists():
                 inst = admission.application.institute if admission.application else (admission.selected_course.institute if admission.selected_course else get_current_institute(request))
+                if manual_rcpt_no:
+                    existing_pay = find_duplicate_institute_receipt(inst, manual_rcpt_no)
+                    if existing_pay:
+                        existing_name = existing_pay.admission.application.display_name if existing_pay.admission and existing_pay.admission.application else "another student"
+                        existing_reg = existing_pay.admission.registration_id if existing_pay.admission else ""
+                        messages.error(
+                            request,
+                            f"Duplicate Receipt Number: '#{manual_rcpt_no}' is already used in {inst.name} (Student: {existing_name}{f' - ID: {existing_reg}' if existing_reg else ''}). Please enter a unique receipt number."
+                        )
+                        redirect_url = reverse('manage_student_fees', args=[admission_id])
+                        first_h = heads.first()
+                        if first_h and first_h.fee_structure and first_h.fee_structure.academic_year:
+                            redirect_url += f"?academic_year_id={first_h.fee_structure.academic_year.id}"
+                        elif request.POST.get('academic_year_id') or request.GET.get('academic_year_id'):
+                            ay_id = request.POST.get('academic_year_id') or request.GET.get('academic_year_id')
+                            redirect_url += f"?academic_year_id={ay_id}"
+                        return redirect(redirect_url)
                 rcpt_no = manual_rcpt_no if manual_rcpt_no else generate_receipt_number(inst)
                 
                 if disc_val > 0 or discount_reason:
