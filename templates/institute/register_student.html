@@ -32,6 +32,20 @@
 
     <form method="POST" enctype="multipart/form-data" class="space-y-8" id="registrationForm">
         {% csrf_token %}
+
+        {% if is_collection_locked %}
+        <div class="bg-amber-50 border-2 border-amber-200 rounded-2xl p-5 flex items-start gap-4 shadow-sm">
+            <div class="w-10 h-10 bg-amber-100 text-amber-700 rounded-xl flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+            </div>
+            <div>
+                <h4 class="text-sm font-black text-amber-900">Fee Collection Started — Core Profile Fields Locked</h4>
+                <p class="text-xs font-medium text-amber-800 mt-1">
+                    Active fee collection exists for this student. <strong>Admission Number, Course, Class / Class Year, and Fee Category</strong> cannot be edited from the institute login until all fee collections are cleared/deleted (Admin can still edit). All other student details can be updated normally.
+                </p>
+            </div>
+        </div>
+        {% endif %}
         
         <!-- REGISTRATION DETAILS -->
         <div class="bg-white rounded-[2.5rem] shadow-2xl shadow-slate-200/50 border border-slate-100 overflow-hidden">
@@ -41,9 +55,13 @@
                     <div>
                         <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Registration ID <span class="text-red-500">*</span></label>
                         <div class="relative group">
-                            <input type="text" name="registration_id" id="registration_id" value="{{ registration_id }}" required
-                                class="w-full bg-slate-50 border-2 border-slate-100 text-slate-800 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all font-mono font-bold text-lg outline-none group-hover:border-slate-200">
+                            <input type="text" name="registration_id" id="registration_id" value="{{ registration_id }}" required {% if is_collection_locked %}readonly{% endif %}
+                                class="w-full {% if is_collection_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50 text-slate-800 group-hover:border-slate-200{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all font-mono font-bold text-lg outline-none">
+                            {% if is_collection_locked %}
+                            <span class="absolute right-6 top-1/2 -translate-y-1/2 text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase tracking-widest hidden md:block">LOCKED</span>
+                            {% else %}
                             <span class="absolute right-6 top-1/2 -translate-y-1/2 text-[10px] font-black text-blue-400 uppercase tracking-widest hidden md:block">EDIT OK</span>
+                            {% endif %}
                         </div>
                     </div>
 
@@ -100,25 +118,31 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
                     <!-- Course Selection -->
                     <div>
-                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Assigned Course</label>
-                        <select name="course_id" id="course_id" required onchange="loadCourseData()"
-                            class="w-full bg-slate-50 border-2 border-slate-100 text-slate-800 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none cursor-pointer font-bold">
+                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Assigned Course {% if is_collection_locked %}<span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}</label>
+                        <select name="course_id" id="course_id" required onchange="loadCourseData()" {% if is_collection_locked %}disabled{% endif %}
+                            class="w-full {% if is_collection_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-800 cursor-pointer{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none font-bold">
                             {% for course in courses %}
                             <option value="{{ course.id }}" {% if app.course.id == course.id %}selected{% endif %}>{{ course.name }}</option>
                             {% endfor %}
                         </select>
+                        {% if is_collection_locked %}
+                        <input type="hidden" name="course_id" value="{{ adm.selected_course_id|default:app.course_id }}">
+                        {% endif %}
                     </div>
 
                     <!-- Fee Category Tagging -->
                     <div>
-                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Fee Category</label>
-                        <select name="fee_category_id" id="fee_category_id" onchange="calculateFees()"
-                            class="w-full bg-slate-50 border-2 border-slate-100 text-slate-800 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none cursor-pointer font-bold">
+                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Fee Category {% if is_collection_locked %}<span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}</label>
+                        <select name="fee_category_id" id="fee_category_id" onchange="calculateFees()" {% if is_collection_locked %}disabled{% endif %}
+                            class="w-full {% if is_collection_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-800 cursor-pointer{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none font-bold">
                             <option value="">-- Choose Category --</option>
                             {% for cat in fee_categories %}
                             <option value="{{ cat.id }}" {% if adm.assigned_fee_category.id == cat.id %}selected{% endif %}>{{ cat.name }}</option>
                             {% endfor %}
                         </select>
+                        {% if is_collection_locked %}
+                        <input type="hidden" name="fee_category_id" value="{{ adm.assigned_fee_category_id|default:'' }}">
+                        {% endif %}
                     </div>
                 </div>
 
@@ -138,19 +162,25 @@
                 <!-- NEW: CLASS SELECTION -->
                 <div id="classSection" class="animate-fade-in pt-4 border-t border-slate-50 grid grid-cols-1 md:grid-cols-2 gap-8">
                     <div>
-                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Assign Student to Class</label>
-                        <select name="assigned_class_id" id="assigned_class_id" onchange="loadClassYears()"
-                            class="w-full bg-slate-50 border-2 border-slate-300 text-slate-800 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none cursor-pointer font-bold">
+                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Assign Student to Class {% if is_collection_locked %}<span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}</label>
+                        <select name="assigned_class_id" id="assigned_class_id" onchange="loadClassYears()" {% if is_collection_locked %}disabled{% endif %}
+                            class="w-full {% if is_collection_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-800 cursor-pointer{% endif %} border-2 border-slate-300 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none font-bold">
                             <option value="">-- Select Class --</option>
                         </select>
+                        {% if is_collection_locked %}
+                        <input type="hidden" name="assigned_class_id" value="{{ adm.assigned_class_id|default:'' }}">
+                        {% endif %}
                         <p class="mt-2 text-[10px] text-slate-400 font-bold uppercase tracking-wider ml-2">Groups students for attendance and subjects</p>
                     </div>
                     <div>
-                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Class Year / Semester</label>
-                        <select name="assigned_class_year_id" id="assigned_class_year_id"
-                            class="w-full bg-slate-50 border-2 border-slate-300 text-slate-800 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none cursor-pointer font-bold">
+                        <label class="block text-sm font-bold text-slate-600 mb-3 ml-2">Class Year / Semester {% if is_collection_locked %}<span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}</label>
+                        <select name="assigned_class_year_id" id="assigned_class_year_id" {% if is_collection_locked %}disabled{% endif %}
+                            class="w-full {% if is_collection_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-800 cursor-pointer{% endif %} border-2 border-slate-300 px-6 py-4 rounded-2xl focus:ring-4 focus:ring-blue-600/5 focus:border-blue-600 transition-all outline-none appearance-none font-bold">
                             <option value="">-- Select Class Year --</option>
                         </select>
+                        {% if is_collection_locked %}
+                        <input type="hidden" name="assigned_class_year_id" value="{{ adm.assigned_class_year_id|default:'' }}">
+                        {% endif %}
                         <p class="mt-2 text-[10px] text-slate-400 font-bold uppercase tracking-wider ml-2">Active year or term for the student</p>
                     </div>
                 </div>
@@ -212,27 +242,28 @@
                 <div class="space-y-2 {% if 'exam' in field.label|lower and subjects %} md:col-span-2 {% endif %}">
                     <label class="block text-sm font-bold text-slate-600 mb-1 ml-1">
                         {% if field.label == "Full Name" %}Student First Name{% else %}{{ field.label }}{% endif %} {% if field.required %}<span class="text-red-500">*</span>{% endif %}
+                        {% if field.is_locked %}<span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}
                     </label>
                     
                     {% if field.field_type == 'text' %}
-                        <input type="text" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %}
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
+                        <input type="text" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %} {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
                     
                     {% elif field.field_type == 'number' %}
-                        <input type="number" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %}
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
+                        <input type="number" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %} {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
                     
                     {% elif field.field_type == 'date' %}
-                        <input type="date" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %}
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
+                        <input type="date" name="field_{{ field.id }}" value="{{ field.current_value }}" {% if field.required %}required{% endif %} {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">
                     
                     {% elif field.field_type == 'textarea' %}
-                        <textarea name="field_{{ field.id }}" rows="3" {% if field.required %}required{% endif %}
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">{{ field.current_value }}</textarea>
+                        <textarea name="field_{{ field.id }}" rows="3" {% if field.required %}required{% endif %} {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 outline-none transition-all">{{ field.current_value }}</textarea>
                     
                     {% elif field.field_type == 'select' %}
-                        <select name="field_{{ field.id }}" {% if field.required %}required{% endif %}
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none appearance-none cursor-pointer">
+                        <select name="field_{{ field.id }}" {% if field.required %}required{% endif %} {% if field.is_locked %}disabled{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-700 cursor-pointer{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none appearance-none">
                             {% if not field.current_value %}
                             <option value="" selected>-- Select --</option>
                             {% else %}
@@ -242,6 +273,9 @@
                             <option value="{{ opt.value }}" {% if field.current_value|stringformat:"s" == opt.value|stringformat:"s" or field.current_value|stringformat:"s" == opt.display_text|stringformat:"s" %}selected{% endif %}>{{ opt.display_text }}</option>
                             {% endfor %}
                         </select>
+                        {% if field.is_locked %}
+                        <input type="hidden" name="field_{{ field.id }}" value="{{ field.current_value }}">
+                        {% endif %}
                     
                         <!-- MARKS MATRIX -->
                         {% if "exam" in field.label|lower and subjects %}

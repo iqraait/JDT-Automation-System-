@@ -640,18 +640,57 @@ def download_allotment_memo_pdf(request, app_id):
 # =========================
 # REGISTER STUDENT
 # =========================
+def student_has_active_collections(admission):
+    """
+    Returns True if any active (non-cancelled) fee collection has been recorded
+    against this Admission (excluding synthetic rollover demand placeholders).
+    """
+    if not admission:
+        return False
+    return StudentFeePayment.objects.filter(
+        admission=admission,
+        is_cancelled=False
+    ).exclude(reference_no='ROLLOVER-DEMAND').filter(
+        Q(amount_paid__gt=0) | Q(fine_paid__gt=0)
+    ).exists()
+
+
+def _is_locked_profile_field_label(label):
+    """
+    Identifies dynamic form fields corresponding to admission number,
+    fee category, class/class year, or course that are restricted for
+    institute users once fee collection has started.
+    """
+    clean_lbl = (label or '').lower().replace('*', '').strip()
+    if not clean_lbl:
+        return False
+    locked_keywords = [
+        "registration", "reg id", "reg_id", "admission no", "admission number",
+        "fee category", "assign student to class", "assigned class", "class year", "semester",
+    ]
+    if any(k in clean_lbl for k in locked_keywords):
+        return True
+    if clean_lbl in ["class", "course", "assigned course"]:
+        return True
+    return False
+
+
 @login_required
 def register_student(request, app_id):
     app = get_object_or_404(Application, id=app_id)
     course = app.course
+    existing_adm = Admission.objects.filter(application=app).first()
+    is_collection_locked = bool(
+        existing_adm and not request.user.is_superuser and student_has_active_collections(existing_adm)
+    )
     
     if request.method == 'POST':
         # 1. Save Admission Record
-        registration_id = request.POST.get('registration_id')
+        registration_id = existing_adm.registration_id if is_collection_locked else request.POST.get('registration_id')
         student_email = request.POST.get('student_email')
         date_of_join = request.POST.get('date_of_join')
         admission_quota = request.POST.get('admission_quota', 'Merit')
-        fee_cat_id = request.POST.get('fee_category_id')
+        fee_cat_id = (str(existing_adm.assigned_fee_category_id) if existing_adm.assigned_fee_category_id else None) if is_collection_locked else request.POST.get('fee_category_id')
         joining_period_id = request.POST.get('joining_period_id')
         calculated_fee = request.POST.get('calculated_fee')
         
@@ -664,7 +703,9 @@ def register_student(request, app_id):
         final_fee = request.POST.get('final_fee')
         selected_course_id = request.POST.get('course_id')
         
-        if selected_course_id:
+        if is_collection_locked:
+            course = existing_adm.selected_course or app.course
+        elif selected_course_id:
             course = get_object_or_404(Course, id=selected_course_id)
             if app.course != course:
                 app.course = course
@@ -678,7 +719,7 @@ def register_student(request, app_id):
         guardian_address = request.POST.get('guardian_address', '') or ''
         
         inst = app.institute or get_current_institute(request)
-        if registration_id:
+        if registration_id and not is_collection_locked:
             reg_id = str(registration_id).strip()
             if Admission.objects.filter(
                 Q(application__institute=inst) | Q(selected_course__institute=inst),
@@ -690,23 +731,30 @@ def register_student(request, app_id):
         # Fix: Convert date string to date object
         doj_obj = datetime.datetime.strptime(date_of_join, '%Y-%m-%d').date() if date_of_join else datetime.date.today()
 
-        fee_cat_master = None
-        app_fee_cat = None
-        if fee_cat_id:
-            fee_cat_master = FeeCategoryMaster.objects.filter(id=fee_cat_id).first()
-            if fee_cat_master:
-                app_fee_cat = FeeCategory.objects.filter(course=course, name__iexact=fee_cat_master.name).first()
+        if is_collection_locked:
+            fee_cat_master = existing_adm.assigned_fee_category
+            app_fee_cat = existing_adm.fee_category
+        else:
+            fee_cat_master = None
+            app_fee_cat = None
+            if fee_cat_id:
+                fee_cat_master = FeeCategoryMaster.objects.filter(id=fee_cat_id).first()
+                if fee_cat_master:
+                    app_fee_cat = FeeCategory.objects.filter(course=course, name__iexact=fee_cat_master.name).first()
 
         # Check if Admission already exists
-        adm = Admission.objects.filter(application=app).first()
+        adm = existing_adm
         if adm:
             # Update existing Admission record
-            adm.registration_id = registration_id
+            if not is_collection_locked:
+                adm.registration_id = registration_id
+                adm.selected_course = course
+                adm.fee_category = app_fee_cat
+                adm.assigned_fee_category = fee_cat_master
+                adm.assigned_class_id = request.POST.get('assigned_class_id') if request.POST.get('assigned_class_id') else None
+                adm.assigned_class_year_id = request.POST.get('assigned_class_year_id') if request.POST.get('assigned_class_year_id') else None
             adm.admission_quota = admission_quota
             adm.date_of_join = doj_obj
-            adm.selected_course = course
-            adm.fee_category = app_fee_cat
-            adm.assigned_fee_category = fee_cat_master
             adm.joining_period_id = joining_period_id if joining_period_id else None
             adm.calculated_fee = calculated_fee if calculated_fee else 0.00
             adm.discount_amount = discount_amount if discount_amount else 0.00
@@ -717,8 +765,6 @@ def register_student(request, app_id):
             adm.guardian_mobile = guardian_mobile
             adm.relationship = relationship
             adm.guardian_address = guardian_address
-            adm.assigned_class_id = request.POST.get('assigned_class_id') if request.POST.get('assigned_class_id') else None
-            adm.assigned_class_year_id = request.POST.get('assigned_class_year_id') if request.POST.get('assigned_class_year_id') else None
             adm.save()
         else:
             # Create new Admission record
@@ -748,6 +794,8 @@ def register_student(request, app_id):
         course_form = get_course_form(course)
         fields = FormField.objects.filter(form=course_form) if course_form else FormField.objects.none()
         for field in fields:
+            if is_collection_locked and _is_locked_profile_field_label(field.label):
+                continue
             key = f"field_{field.id}"
             if field.field_type == 'file':
                 file_obj = request.FILES.get(key)
@@ -904,6 +952,7 @@ def register_student(request, app_id):
 
         f.current_value = val
         f.value = val  # Support templates using .value or .current_value
+        f.is_locked = bool(is_collection_locked and _is_locked_profile_field_label(f.label))
 
     # Fetch marks for display
     subjects = []
@@ -940,7 +989,8 @@ def register_student(request, app_id):
         'subcategories': subcategories,
         'student_mobile': student_mobile,
         'academic_years': AcademicYear.objects.filter(institute=app.institute),
-        'courses': Course.objects.filter(institute=app.institute)
+        'courses': Course.objects.filter(institute=app.institute),
+        'is_collection_locked': is_collection_locked,
     })
 
 
@@ -2250,15 +2300,16 @@ def admin_overall_dashboard(request):
 
     today = timezone.now().date()
 
-    # 1. Student / Admissions Metrics
-    admissions_base = Admission.objects.filter(application__institute=institute)
+    # 1. Student / Admissions Metrics (active students only for main counts)
+    admissions_all = Admission.objects.filter(application__institute=institute)
     if active_year:
-        admissions_base = admissions_base.filter(application__academic_year=active_year)
+        admissions_all = admissions_all.filter(application__academic_year=active_year)
 
-    total_students_count = admissions_base.count()
-    total_active_students = admissions_base.filter(status='active').count()
-    total_warned_students = admissions_base.filter(status='warned').count()
-    total_suspended_students = admissions_base.filter(status='suspended').count()
+    admissions_base = admissions_all.filter(status='active')
+    total_active_students = admissions_base.count()
+    total_students_count = total_active_students
+    total_warned_students = admissions_all.filter(status='warned').count()
+    total_suspended_students = admissions_all.filter(status='suspended').count()
 
     apps_base = Application.objects.filter(institute=institute)
     if active_year:
@@ -2718,6 +2769,9 @@ def edit_application(request, app_id):
                 field_values_by_label[lbl] = v.value
 
     adm = getattr(app, 'admission', None) or Admission.objects.filter(application=app).first()
+    is_collection_locked = bool(
+        adm and not request.user.is_superuser and student_has_active_collections(adm)
+    )
 
     for f in fields:
         val = field_values_by_id.get(f.id, "")
@@ -2764,13 +2818,16 @@ def edit_application(request, app_id):
 
         f.current_value = val
         f.value = val  # Support templates using .value or .current_value
+        f.is_locked = bool(is_collection_locked and _is_locked_profile_field_label(f.label))
 
     # =========================
     # SAVE (POST)
     # =========================
     if request.method == 'POST':
 
-        for field in fields:    
+        for field in fields:
+            if is_collection_locked and _is_locked_profile_field_label(field.label):
+                continue
             key = f'field_{field.id}'
             clean_lbl = field.label.lower().replace('*', '').strip()
             
@@ -3054,6 +3111,7 @@ def edit_application(request, app_id):
         'app': app,
         'fields': fields,
         'subjects': subjects,
+        'is_collection_locked': is_collection_locked,
     })
 
 # Note: update_student_status is defined below under Student List section
@@ -3836,7 +3894,7 @@ def export_students_excel(request):
         guardian_addr = adm.guardian_address or get_fv("Guardian Address") or perm_house
 
         row = [
-            adm.register_number or adm.registration_id or (f"APP-{app.id}" if app else ""),
+            adm.registration_id or adm.register_number or (f"APP-{app.id}" if app else ""),
             adm.date_of_join.strftime('%Y-%m-%d') if adm.date_of_join else get_fv("Date of Join", "Date of Admission", "doj"),
             adm.admission_quota or get_fv("Admission Quota", "Quota") or "Merit",
             (app.display_name if app else "") or (app.student.first_name if app and app.student else "") or get_fv("Full Name", "Student Name", "Applicant Name", "Name"),
@@ -4961,6 +5019,58 @@ def manage_student_fees(request, admission_id):
         effective_custom_discount = admission.custom_discount_percentage
         effective_class = admission.assigned_class or (effective_class_year.class_obj if effective_class_year else None)
 
+    # Allow previewing/displaying demanding fees when switching Assign Class Year / Semester or Fee Category
+    preview_class_year_id = clean_id_param(request.GET.get('class_year_id'))
+    preview_fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
+    if preview_class_year_id:
+        preview_cy = ClassYear.objects.filter(
+            id=preview_class_year_id,
+            class_obj__course=admission.selected_course
+        ).select_related('class_obj').first() or ClassYear.objects.filter(
+            id=preview_class_year_id
+        ).select_related('class_obj').first()
+        if preview_cy:
+            effective_class_year = preview_cy
+            effective_class = preview_cy.class_obj or effective_class
+            if not preview_fee_category_id:
+                has_matching_struct = bool(
+                    effective_fee_category and FeeStructure.objects.filter(
+                        academic_year=active_academic_year,
+                        institute=institute,
+                        course=admission.selected_course,
+                        class_obj=effective_class,
+                        class_year=effective_class_year,
+                        fee_category=effective_fee_category
+                    ).exists()
+                )
+                if not has_matching_struct:
+                    existing_pay_cat = StudentFeePayment.objects.filter(
+                        admission=admission,
+                        is_cancelled=False,
+                        fee_head__fee_structure__academic_year=active_academic_year,
+                        fee_head__fee_structure__class_year=effective_class_year,
+                        fee_head__fee_structure__fee_category__isnull=False
+                    ).exclude(reference_no='ROLLOVER-DEMAND').select_related(
+                        'fee_head__fee_structure__fee_category'
+                    ).first()
+                    if existing_pay_cat:
+                        effective_fee_category = existing_pay_cat.fee_head.fee_structure.fee_category
+                    else:
+                        any_struct = FeeStructure.objects.filter(
+                            academic_year=active_academic_year,
+                            institute=institute,
+                            course=admission.selected_course,
+                            class_obj=effective_class,
+                            class_year=effective_class_year
+                        ).select_related('fee_category').first()
+                        if any_struct and any_struct.fee_category:
+                            effective_fee_category = any_struct.fee_category
+
+    if preview_fee_category_id:
+        preview_fc = FeeCategoryMaster.objects.filter(id=preview_fee_category_id).first()
+        if preview_fc:
+            effective_fee_category = preview_fc
+
     all_class_years = ClassYear.objects.filter(class_obj__course=admission.selected_course, is_active=True).select_related('class_obj')
     class_years = all_class_years
 
@@ -5305,6 +5415,10 @@ def collect_student_fee(request, admission_id, head_id):
     redirect_url = reverse('manage_student_fees', args=[admission_id])
     if head.fee_structure and head.fee_structure.academic_year:
         redirect_url += f"?academic_year_id={head.fee_structure.academic_year.id}"
+        if head.fee_structure.class_year_id:
+            redirect_url += f"&class_year_id={head.fee_structure.class_year_id}"
+        if head.fee_structure.fee_category_id:
+            redirect_url += f"&fee_category_id={head.fee_structure.fee_category_id}"
     return redirect(redirect_url)
 
 
@@ -5573,6 +5687,33 @@ def daily_fee_collection(request):
     })
 
 
+def _get_effective_fee_assignment(adm, target_ay):
+    """
+    Returns (eff_class, eff_class_year, eff_fee_category, eff_custom_discount)
+    prioritizing StudentAcademicYearFee for `target_ay` and falling back to Admission defaults.
+    """
+    from academics.models import StudentAcademicYearFee
+    ay_fee = None
+    if target_ay:
+        ay_fee = StudentAcademicYearFee.objects.filter(
+            admission=adm,
+            academic_year=target_ay
+        ).select_related('assigned_class', 'assigned_class_year', 'assigned_fee_category').first()
+
+    if ay_fee:
+        eff_cy = ay_fee.assigned_class_year or adm.assigned_class_year
+        eff_fc = ay_fee.assigned_fee_category or adm.assigned_fee_category
+        eff_disc = ay_fee.custom_discount_percentage if ay_fee.custom_discount_percentage is not None else adm.custom_discount_percentage
+        eff_cls = ay_fee.assigned_class or (eff_cy.class_obj if eff_cy else adm.assigned_class)
+        return eff_cls, eff_cy, eff_fc, eff_disc
+
+    eff_cy = adm.assigned_class_year
+    eff_fc = adm.assigned_fee_category
+    eff_disc = adm.custom_discount_percentage
+    eff_cls = adm.assigned_class or (eff_cy.class_obj if eff_cy else None)
+    return eff_cls, eff_cy, eff_fc, eff_disc
+
+
 @login_required
 def due_report(request):
     institute = get_current_institute(request)
@@ -5583,10 +5724,11 @@ def due_report(request):
     class_year_id = clean_id_param(request.GET.get('class_year_id'))
     fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
     fee_type_id = clean_id_param(request.GET.get('fee_type_id'))
-    due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
+    due_view_mode = request.GET.get('due_view_mode', 'due').strip().lower() or 'due'
     
     # Support both date_from/date_to and due_date_from/due_date_to
-    today_str = datetime.date.today().strftime('%Y-%m-%d')
+    today_date = datetime.date.today()
+    today_str = today_date.strftime('%Y-%m-%d')
     due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
     due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
     if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
@@ -5602,11 +5744,17 @@ def due_report(request):
     if course_id:
         admissions_qs = admissions_qs.filter(selected_course_id=course_id)
     if class_id:
-        admissions_qs = admissions_qs.filter(assigned_class_id=class_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_id=class_id) | Q(academic_year_fees__assigned_class_id=class_id)
+        )
     if class_year_id:
-        admissions_qs = admissions_qs.filter(assigned_class_year_id=class_year_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_year_id=class_year_id) | Q(academic_year_fees__assigned_class_year_id=class_year_id)
+        )
     if fee_category_id:
-        admissions_qs = admissions_qs.filter(assigned_fee_category_id=fee_category_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_fee_category_id=fee_category_id) | Q(academic_year_fees__assigned_fee_category_id=fee_category_id)
+        )
     if search_query:
         search_filter = (
             Q(registration_id__icontains=search_query) |
@@ -5619,10 +5767,11 @@ def due_report(request):
             search_filter |= Q(application__id=int(clean_q)) | Q(id=int(clean_q))
         admissions_qs = admissions_qs.filter(search_filter)
         
-    admissions = list(admissions_qs.select_related('application__student', 'selected_course', 'assigned_class', 'assigned_class_year', 'assigned_fee_category'))
+    admissions = list(admissions_qs.distinct().select_related('application__student', 'application__academic_year', 'selected_course', 'assigned_class', 'assigned_class_year', 'assigned_fee_category'))
     
     batches = AcademicYear.objects.filter(institute=institute).order_by('-name')
     latest_academic_year = AcademicYear.objects.filter(institute=institute, is_active=True).order_by('-name').first() or batches.first()
+    selected_ay_obj = AcademicYear.objects.filter(id=academic_year_id, institute=institute).first() if academic_year_id else None
     is_previous_year = bool(academic_year_id and latest_academic_year and int(academic_year_id) != latest_academic_year.id)
     
     roster_data = []
@@ -5634,15 +5783,25 @@ def due_report(request):
     total_all_prev_dues = 0.0
     
     for adm in admissions:
-        active_class = adm.assigned_class or (adm.assigned_class_year.class_obj if adm.assigned_class_year else None)
-        if active_class and adm.assigned_class_year and adm.assigned_fee_category:
+        target_ay = selected_ay_obj or adm.application.academic_year
+        active_class, eff_class_year, eff_fee_category, eff_custom_disc = _get_effective_fee_assignment(adm, target_ay)
+
+        # Re-verify filters against effective year assignment
+        if class_id and (not active_class or str(active_class.id) != str(class_id)):
+            continue
+        if class_year_id and (not eff_class_year or str(eff_class_year.id) != str(class_year_id)):
+            continue
+        if fee_category_id and (not eff_fee_category or str(eff_fee_category.id) != str(fee_category_id)):
+            continue
+
+        if active_class and eff_class_year and eff_fee_category:
             structure = FeeStructure.objects.filter(
-                academic_year=adm.application.academic_year,
+                academic_year=target_ay,
                 institute=institute,
                 course=adm.selected_course,
                 class_obj=active_class,
-                class_year=adm.assigned_class_year,
-                fee_category=adm.assigned_fee_category
+                class_year=eff_class_year,
+                fee_category=eff_fee_category
             ).first()
             
             if structure:
@@ -5653,6 +5812,8 @@ def due_report(request):
                     heads = heads.filter(due_date__gte=due_date_from)
                 if due_date_to:
                     heads = heads.filter(due_date__lte=due_date_to)
+                if due_view_mode == 'overdue':
+                    heads = heads.filter(due_date__lt=today_date)
                     
                 std_demand = 0.0
                 std_collected = 0.0
@@ -5661,11 +5822,14 @@ def due_report(request):
                 std_manual_discount = 0.0
                 discount_pct = 0
                 
-                has_matching_heads = heads.exists()
-                if not has_matching_heads and (due_date_from or due_date_to or fee_type_id):
+                heads_list = list(heads)
+                has_matching_heads = len(heads_list) > 0
+                if not has_matching_heads and (due_date_from or due_date_to or fee_type_id or due_view_mode == 'overdue'):
                     continue
                 
-                for head in heads:
+                matched_head_ids = []
+                for head in heads_list:
+                    matched_head_ids.append(head.id)
                     if head.fee_type.name == "Previous Year Dues / Arrears":
                         rollover_records = StudentFeePayment.objects.filter(
                             admission=adm,
@@ -5687,7 +5851,7 @@ def due_report(request):
                             continue
                     else:
                         if head.fee_type.is_discountable:
-                            discount_pct = adm.custom_discount_percentage if adm.custom_discount_percentage is not None else adm.assigned_fee_category.discount_percentage
+                            discount_pct = eff_custom_disc if eff_custom_disc is not None else eff_fee_category.discount_percentage
                             discount_pct = discount_pct or 0
                         else:
                             discount_pct = 0
@@ -5714,6 +5878,33 @@ def due_report(request):
                     std_demand += effective_head_demand
                     std_collected += head_paid
                     std_fines += head_fines
+
+                # Also include payments made under a previous fee category in the same academic year & class year
+                other_cat_payments = StudentFeePayment.objects.filter(
+                    admission=adm,
+                    is_cancelled=False,
+                    fee_head__fee_structure__academic_year=target_ay,
+                    fee_head__fee_structure__class_year=eff_class_year,
+                ).exclude(reference_no='ROLLOVER-DEMAND').exclude(fee_head_id__in=matched_head_ids)
+                if fee_type_id:
+                    other_cat_payments = other_cat_payments.filter(fee_head__fee_type_id=fee_type_id)
+                if due_date_from:
+                    other_cat_payments = other_cat_payments.filter(fee_head__due_date__gte=due_date_from)
+                if due_date_to:
+                    other_cat_payments = other_cat_payments.filter(fee_head__due_date__lte=due_date_to)
+                if due_view_mode == 'overdue':
+                    other_cat_payments = other_cat_payments.filter(fee_head__due_date__lt=today_date)
+                for p in other_cat_payments:
+                    std_collected += float(p.amount_paid)
+                    std_fines += float(p.fine_paid)
+                    if p.remarks and '[Discount: ' in p.remarks:
+                        try:
+                            o_disc = float(p.remarks.split('[Discount: ')[1].split(']')[0])
+                            std_manual_discount += o_disc
+                            std_discount += o_disc
+                            std_demand = max(0.0, std_demand - o_disc)
+                        except Exception:
+                            pass
                     
                 # Approved refunds for this student
                 approved_refunds = FeeRefundRequest.objects.filter(admission=adm, status='approved')
@@ -5725,8 +5916,10 @@ def due_report(request):
                 pending_fee = max(0.0, effective_demand - max(0.0, std_collected - std_refunded))
                 
                 # Previous Year Dues
-                prev_due_total, _ = get_student_previous_year_dues(adm, adm.application.academic_year, institute)
+                prev_due_total, _ = get_student_previous_year_dues(adm, target_ay, institute)
                 
+                if due_view_mode == 'overdue' and pending_fee <= 0.01:
+                    continue
                 if due_view_mode == 'has_prev_due' and prev_due_total <= 0.01:
                     continue
                 if due_view_mode == 'current_due_only' and pending_fee <= 0.01:
@@ -5734,7 +5927,9 @@ def due_report(request):
                     
                 roster_data.append({
                     'admission': adm,
-                    'fee_category': adm.assigned_fee_category,
+                    'effective_class': active_class,
+                    'effective_class_year': eff_class_year,
+                    'fee_category': eff_fee_category,
                     'discount_pct': discount_pct,
                     'discount_amount': std_discount,
                     'manual_discount': std_manual_discount,
@@ -5957,7 +6152,7 @@ def reports_center(request):
     institute = get_current_institute(request)
     from academics.models import TransferredFee
     
-    total_students_count = Admission.objects.filter(application__institute=institute).count()
+    total_students_count = Admission.objects.filter(application__institute=institute, status='active').count()
     total_receipts_count = StudentFeePayment.objects.filter(admission__application__institute=institute, is_cancelled=False).exclude(reference_no='ROLLOVER-DEMAND').values('receipt_number').distinct().count()
     total_transfers_count = TransferredFee.objects.filter(institute=institute).count()
     total_refunds_count = FeeRefundRequest.objects.filter(institute=institute).count()
@@ -6546,6 +6741,10 @@ def collect_multiple_fees(request, admission_id):
     first_h = heads.first() if 'heads' in locals() and heads.exists() else None
     if first_h and first_h.fee_structure and first_h.fee_structure.academic_year:
         redirect_url += f"?academic_year_id={first_h.fee_structure.academic_year.id}"
+        if first_h.fee_structure.class_year_id:
+            redirect_url += f"&class_year_id={first_h.fee_structure.class_year_id}"
+        if first_h.fee_structure.fee_category_id:
+            redirect_url += f"&fee_category_id={first_h.fee_structure.fee_category_id}"
     elif request.POST.get('academic_year_id') or request.GET.get('academic_year_id'):
         ay_id = request.POST.get('academic_year_id') or request.GET.get('academic_year_id')
         redirect_url += f"?academic_year_id={ay_id}"
@@ -6607,13 +6806,14 @@ def export_fee_reports_excel(request):
     class_year_id = clean_id_param(request.GET.get('class_year_id'))
     fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
     fee_type_id = clean_id_param(request.GET.get('fee_type_id'))
-    due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
+    due_view_mode = request.GET.get('due_view_mode', 'due').strip().lower() or 'due'
     
     # Support both date_from/date_to and due_date_from/due_date_to
+    today_date = datetime.date.today()
     due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
     due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
     if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
-        due_date_to = datetime.date.today().strftime('%Y-%m-%d')
+        due_date_to = today_date.strftime('%Y-%m-%d')
     date_from = request.GET.get('date_from', '').strip()
     date_to = request.GET.get('date_to', '').strip()
     search_query = request.GET.get('q', '').strip()
@@ -6628,11 +6828,17 @@ def export_fee_reports_excel(request):
     if course_id:
         admissions_qs = admissions_qs.filter(selected_course_id=course_id)
     if class_id:
-        admissions_qs = admissions_qs.filter(assigned_class_id=class_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_id=class_id) | Q(academic_year_fees__assigned_class_id=class_id)
+        )
     if class_year_id:
-        admissions_qs = admissions_qs.filter(assigned_class_year_id=class_year_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_year_id=class_year_id) | Q(academic_year_fees__assigned_class_year_id=class_year_id)
+        )
     if fee_category_id:
-        admissions_qs = admissions_qs.filter(assigned_fee_category_id=fee_category_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_fee_category_id=fee_category_id) | Q(academic_year_fees__assigned_fee_category_id=fee_category_id)
+        )
     if search_query:
         search_filter = (
             Q(registration_id__icontains=search_query) |
@@ -6645,7 +6851,8 @@ def export_fee_reports_excel(request):
             search_filter |= Q(application__id=int(clean_q)) | Q(id=int(clean_q))
         admissions_qs = admissions_qs.filter(search_filter)
         
-    admissions = admissions_qs.select_related('application__student', 'assigned_class', 'assigned_class_year', 'assigned_fee_category')
+    admissions = admissions_qs.distinct().select_related('application__student', 'application__academic_year', 'assigned_class', 'assigned_class_year', 'assigned_fee_category')
+    selected_ay_obj = AcademicYear.objects.filter(id=academic_year_id, institute=institute).first() if academic_year_id else None
     
     # Filter payments (Audit Log)
     ledger_payments = StudentFeePayment.objects.filter(admission__application__institute=institute).select_related('admission__application__student', 'fee_head__fee_type').order_by('-created_at')
@@ -6695,15 +6902,22 @@ def export_fee_reports_excel(request):
         ws.append(headers)
         
         for adm in admissions:
-            active_class = adm.assigned_class or (adm.assigned_class_year.class_obj if adm.assigned_class_year else None)
-            if active_class and adm.assigned_class_year and adm.assigned_fee_category:
+            target_ay = selected_ay_obj or adm.application.academic_year
+            active_class, eff_class_year, eff_fee_category, eff_custom_disc = _get_effective_fee_assignment(adm, target_ay)
+            if class_id and (not active_class or str(active_class.id) != str(class_id)):
+                continue
+            if class_year_id and (not eff_class_year or str(eff_class_year.id) != str(class_year_id)):
+                continue
+            if fee_category_id and (not eff_fee_category or str(eff_fee_category.id) != str(fee_category_id)):
+                continue
+            if active_class and eff_class_year and eff_fee_category:
                 structure = FeeStructure.objects.filter(
-                    academic_year=adm.application.academic_year,
+                    academic_year=target_ay,
                     institute=institute,
                     course=adm.selected_course,
                     class_obj=active_class,
-                    class_year=adm.assigned_class_year,
-                    fee_category=adm.assigned_fee_category
+                    class_year=eff_class_year,
+                    fee_category=eff_fee_category
                 ).first()
                 
                 if structure:
@@ -6714,17 +6928,22 @@ def export_fee_reports_excel(request):
                         heads = heads.filter(due_date__gte=due_date_from)
                     if due_date_to:
                         heads = heads.filter(due_date__lte=due_date_to)
+                    if due_view_mode == 'overdue':
+                        heads = heads.filter(due_date__lt=today_date)
                         
-                    has_matching_heads = heads.exists()
-                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id):
+                    heads_list = list(heads)
+                    has_matching_heads = len(heads_list) > 0
+                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id or due_view_mode == 'overdue'):
                         continue
                         
                     std_demand = 0.0
                     std_collected = 0.0
                     std_fines = 0.0
                     std_discount = 0.0
+                    matched_head_ids = []
                     
-                    for head in heads:
+                    for head in heads_list:
+                        matched_head_ids.append(head.id)
                         if head.fee_type.name == "Previous Year Dues / Arrears":
                             rollover_records = StudentFeePayment.objects.filter(
                                 admission=adm,
@@ -6746,7 +6965,7 @@ def export_fee_reports_excel(request):
                                 continue
                         else:
                             if head.fee_type.is_discountable:
-                                discount_pct = adm.custom_discount_percentage if adm.custom_discount_percentage is not None else adm.assigned_fee_category.discount_percentage
+                                discount_pct = eff_custom_disc if eff_custom_disc is not None else eff_fee_category.discount_percentage
                                 discount_pct = discount_pct or 0
                             else:
                                 discount_pct = 0
@@ -6770,6 +6989,31 @@ def export_fee_reports_excel(request):
                         std_demand += effective_head_demand
                         std_collected += head_paid
                         std_fines += head_fines
+
+                    other_cat_payments = StudentFeePayment.objects.filter(
+                        admission=adm,
+                        is_cancelled=False,
+                        fee_head__fee_structure__academic_year=target_ay,
+                        fee_head__fee_structure__class_year=eff_class_year,
+                    ).exclude(reference_no='ROLLOVER-DEMAND').exclude(fee_head_id__in=matched_head_ids)
+                    if fee_type_id:
+                        other_cat_payments = other_cat_payments.filter(fee_head__fee_type_id=fee_type_id)
+                    if due_date_from:
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__gte=due_date_from)
+                    if due_date_to:
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__lte=due_date_to)
+                    if due_view_mode == 'overdue':
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__lt=today_date)
+                    for p in other_cat_payments:
+                        std_collected += float(p.amount_paid)
+                        std_fines += float(p.fine_paid)
+                        if p.remarks and '[Discount: ' in p.remarks:
+                            try:
+                                o_disc = float(p.remarks.split('[Discount: ')[1].split(']')[0])
+                                std_discount += o_disc
+                                std_demand = max(0.0, std_demand - o_disc)
+                            except Exception:
+                                pass
                     
                     # Approved refunds for this student
                     approved_refunds = FeeRefundRequest.objects.filter(admission=adm, status='approved')
@@ -6779,8 +7023,10 @@ def export_fee_reports_excel(request):
                     gross_paid = std_collected + std_fines
                     net_collected = max(0.0, gross_paid - std_refunded)
                     pending_fee = max(0.0, effective_demand - max(0.0, std_collected - std_refunded))
-                    prev_due_total, _ = get_student_previous_year_dues(adm, adm.application.academic_year, institute)
+                    prev_due_total, _ = get_student_previous_year_dues(adm, target_ay, institute)
                     
+                    if due_view_mode == 'overdue' and pending_fee <= 0.01:
+                        continue
                     if due_view_mode == 'has_prev_due' and prev_due_total <= 0.01:
                         continue
                     if due_view_mode == 'current_due_only' and pending_fee <= 0.01:
@@ -6788,12 +7034,12 @@ def export_fee_reports_excel(request):
                     if report_type == 'roster' and (pending_fee <= 0 and prev_due_total <= 0):
                         continue # Skip fully paid students for outstanding roster
                         
-                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}" if adm.assigned_class else (adm.assigned_class_year.name if adm.assigned_class_year else '-')
+                    class_term_str = f"{eff_class_year.name} - {active_class.name}" if active_class else (eff_class_year.name if eff_class_year else '-')
                     ws.append([
                         adm.registration_id or '-',
                         adm.application.display_name,
                         class_term_str,
-                        adm.assigned_fee_category.name if adm.assigned_fee_category else '-',
+                        eff_fee_category.name if eff_fee_category else '-',
                         std_demand,
                         std_discount,
                         adm.discount_reason or '-',
@@ -6826,11 +7072,12 @@ def export_fee_reports_pdf(request):
     class_year_id = clean_id_param(request.GET.get('class_year_id'))
     fee_category_id = clean_id_param(request.GET.get('fee_category_id'))
     fee_type_id = clean_id_param(request.GET.get('fee_type_id'))
-    due_view_mode = request.GET.get('due_view_mode', 'all').strip().lower()
+    due_view_mode = request.GET.get('due_view_mode', 'due').strip().lower() or 'due'
+    today_date = datetime.date.today()
     due_date_from = request.GET.get('due_date_from', '').strip() or request.GET.get('date_from', '').strip()
     due_date_to = request.GET.get('due_date_to', '').strip() or request.GET.get('date_to', '').strip()
     if request.GET.get('till_today') in ['1', 'true', 'True'] or due_date_to == 'today':
-        due_date_to = datetime.date.today().strftime('%Y-%m-%d')
+        due_date_to = today_date.strftime('%Y-%m-%d')
     date_from = request.GET.get('date_from', '').strip()
     date_to = request.GET.get('date_to', '').strip()
     search_query = request.GET.get('q', '').strip()
@@ -6845,11 +7092,17 @@ def export_fee_reports_pdf(request):
     if course_id:
         admissions_qs = admissions_qs.filter(selected_course_id=course_id)
     if class_id:
-        admissions_qs = admissions_qs.filter(assigned_class_id=class_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_id=class_id) | Q(academic_year_fees__assigned_class_id=class_id)
+        )
     if class_year_id:
-        admissions_qs = admissions_qs.filter(assigned_class_year_id=class_year_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_class_year_id=class_year_id) | Q(academic_year_fees__assigned_class_year_id=class_year_id)
+        )
     if fee_category_id:
-        admissions_qs = admissions_qs.filter(assigned_fee_category_id=fee_category_id)
+        admissions_qs = admissions_qs.filter(
+            Q(assigned_fee_category_id=fee_category_id) | Q(academic_year_fees__assigned_fee_category_id=fee_category_id)
+        )
     if search_query:
         search_filter = (
             Q(registration_id__icontains=search_query) |
@@ -6862,7 +7115,8 @@ def export_fee_reports_pdf(request):
             search_filter |= Q(application__id=int(clean_q)) | Q(id=int(clean_q))
         admissions_qs = admissions_qs.filter(search_filter)
         
-    admissions = list(admissions_qs.select_related('application__student', 'assigned_class', 'assigned_class_year', 'assigned_fee_category'))
+    admissions = list(admissions_qs.distinct().select_related('application__student', 'application__academic_year', 'assigned_class', 'assigned_class_year', 'assigned_fee_category'))
+    selected_ay_obj = AcademicYear.objects.filter(id=academic_year_id, institute=institute).first() if academic_year_id else None
     
     # Filter payments (Audit Log)
     ledger_payments = StudentFeePayment.objects.filter(admission__application__institute=institute).select_related('admission__application__student', 'fee_head__fee_type').order_by('-created_at')
@@ -6943,15 +7197,22 @@ def export_fee_reports_pdf(request):
         
         data = [headers]
         for adm in admissions:
-            active_class = adm.assigned_class or (adm.assigned_class_year.class_obj if adm.assigned_class_year else None)
-            if active_class and adm.assigned_class_year and adm.assigned_fee_category:
+            target_ay = selected_ay_obj or adm.application.academic_year
+            active_class, eff_class_year, eff_fee_category, eff_custom_disc = _get_effective_fee_assignment(adm, target_ay)
+            if class_id and (not active_class or str(active_class.id) != str(class_id)):
+                continue
+            if class_year_id and (not eff_class_year or str(eff_class_year.id) != str(class_year_id)):
+                continue
+            if fee_category_id and (not eff_fee_category or str(eff_fee_category.id) != str(fee_category_id)):
+                continue
+            if active_class and eff_class_year and eff_fee_category:
                 structure = FeeStructure.objects.filter(
-                    academic_year=adm.application.academic_year,
+                    academic_year=target_ay,
                     institute=institute,
                     course=adm.selected_course,
                     class_obj=active_class,
-                    class_year=adm.assigned_class_year,
-                    fee_category=adm.assigned_fee_category
+                    class_year=eff_class_year,
+                    fee_category=eff_fee_category
                 ).first()
                 
                 if structure:
@@ -6962,17 +7223,22 @@ def export_fee_reports_pdf(request):
                         heads = heads.filter(due_date__gte=due_date_from)
                     if due_date_to:
                         heads = heads.filter(due_date__lte=due_date_to)
+                    if due_view_mode == 'overdue':
+                        heads = heads.filter(due_date__lt=today_date)
                         
-                    has_matching_heads = heads.exists()
-                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id):
+                    heads_list = list(heads)
+                    has_matching_heads = len(heads_list) > 0
+                    if not has_matching_heads and (due_date_from or due_date_to or fee_type_id or due_view_mode == 'overdue'):
                         continue
 
                     std_demand = 0.0
                     std_collected = 0.0
                     std_fines = 0.0
                     std_discount = 0.0
+                    matched_head_ids = []
                     
-                    for head in heads:
+                    for head in heads_list:
+                        matched_head_ids.append(head.id)
                         if head.fee_type.name == "Previous Year Dues / Arrears":
                             rollover_records = StudentFeePayment.objects.filter(
                                 admission=adm,
@@ -6994,7 +7260,7 @@ def export_fee_reports_pdf(request):
                                 continue
                         else:
                             if head.fee_type.is_discountable:
-                                discount_pct = adm.custom_discount_percentage if adm.custom_discount_percentage is not None else adm.assigned_fee_category.discount_percentage
+                                discount_pct = eff_custom_disc if eff_custom_disc is not None else eff_fee_category.discount_percentage
                                 discount_pct = discount_pct or 0
                             else:
                                 discount_pct = 0
@@ -7018,6 +7284,31 @@ def export_fee_reports_pdf(request):
                         std_demand += effective_head_demand
                         std_collected += head_paid
                         std_fines += head_fines
+
+                    other_cat_payments = StudentFeePayment.objects.filter(
+                        admission=adm,
+                        is_cancelled=False,
+                        fee_head__fee_structure__academic_year=target_ay,
+                        fee_head__fee_structure__class_year=eff_class_year,
+                    ).exclude(reference_no='ROLLOVER-DEMAND').exclude(fee_head_id__in=matched_head_ids)
+                    if fee_type_id:
+                        other_cat_payments = other_cat_payments.filter(fee_head__fee_type_id=fee_type_id)
+                    if due_date_from:
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__gte=due_date_from)
+                    if due_date_to:
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__lte=due_date_to)
+                    if due_view_mode == 'overdue':
+                        other_cat_payments = other_cat_payments.filter(fee_head__due_date__lt=today_date)
+                    for p in other_cat_payments:
+                        std_collected += float(p.amount_paid)
+                        std_fines += float(p.fine_paid)
+                        if p.remarks and '[Discount: ' in p.remarks:
+                            try:
+                                o_disc = float(p.remarks.split('[Discount: ')[1].split(']')[0])
+                                std_discount += o_disc
+                                std_demand = max(0.0, std_demand - o_disc)
+                            except Exception:
+                                pass
                     
                     # Approved refunds for this student
                     approved_refunds = FeeRefundRequest.objects.filter(admission=adm, status='approved')
@@ -7027,8 +7318,10 @@ def export_fee_reports_pdf(request):
                     gross_paid = std_collected + std_fines
                     net_collected = max(0.0, gross_paid - std_refunded)
                     pending_fee = max(0.0, effective_demand - max(0.0, std_collected - std_refunded))
-                    prev_due_total, _ = get_student_previous_year_dues(adm, adm.application.academic_year, institute)
+                    prev_due_total, _ = get_student_previous_year_dues(adm, target_ay, institute)
                     
+                    if due_view_mode == 'overdue' and pending_fee <= 0.01:
+                        continue
                     if due_view_mode == 'has_prev_due' and prev_due_total <= 0.01:
                         continue
                     if due_view_mode == 'current_due_only' and pending_fee <= 0.01:
@@ -7036,12 +7329,12 @@ def export_fee_reports_pdf(request):
                     if report_type == 'roster' and (pending_fee <= 0 and prev_due_total <= 0):
                         continue
                         
-                    class_term_str = f"{adm.assigned_class_year.name} - {adm.assigned_class.name}" if adm.assigned_class else (adm.assigned_class_year.name if adm.assigned_class_year else '-')
+                    class_term_str = f"{eff_class_year.name} - {active_class.name}" if active_class else (eff_class_year.name if eff_class_year else '-')
                     data.append([
                         Paragraph(adm.registration_id or '-', cell_style),
                         Paragraph(adm.application.display_name, cell_style),
                         Paragraph(class_term_str, cell_style),
-                        Paragraph(adm.assigned_fee_category.name if adm.assigned_fee_category else '-', cell_style),
+                        Paragraph(eff_fee_category.name if eff_fee_category else '-', cell_style),
                         Paragraph(f"₹{std_demand:.2f}", cell_style),
                         Paragraph(f"₹{std_discount:.2f}", cell_style),
                         Paragraph(f"₹{gross_paid:.2f}", cell_style),

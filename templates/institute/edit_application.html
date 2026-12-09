@@ -50,6 +50,20 @@
     <form method="POST" enctype="multipart/form-data" class="space-y-10">
         {% csrf_token %}
 
+            {% if is_collection_locked %}
+            <div class="bg-amber-50 border-2 border-amber-200 rounded-3xl p-6 flex items-start gap-4 shadow-sm">
+                <div class="w-10 h-10 bg-amber-100 text-amber-700 rounded-xl flex items-center justify-center shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                </div>
+                <div>
+                    <h4 class="text-sm font-black text-amber-900">Fee Collection Started — Core Profile Fields Locked</h4>
+                    <p class="text-xs font-medium text-amber-800 mt-1">
+                        Active fee collection exists for this student. Admission Number, Course, Class / Class Year, and Fee Category cannot be modified from the institute login until fee collections are cleared/deleted (Admin can still edit). Other profile fields can still be edited.
+                    </p>
+                </div>
+            </div>
+            {% endif %}
+
             <!-- DYNAMIC SECTIONS -->
             {% regroup fields by section.name as section_list %}
             {% for section in section_list %}
@@ -62,26 +76,26 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-10 p-12">
                     {% for field in section.list %}
                     <div class="space-y-3">
-                        <label class="text-xs font-black text-slate-400 uppercase tracking-widest ml-1">{% if field.label == "Full Name" %}Student First Name{% else %}{{ field.label }}{% endif %}</label>
+                        <label class="text-xs font-black text-slate-400 uppercase tracking-widest ml-1">{% if field.label == "Full Name" %}Student First Name{% else %}{{ field.label }}{% endif %}{% if field.is_locked %} <span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-0.5 rounded uppercase ml-1">LOCKED</span>{% endif %}</label>
 
                         {% if field.field_type == "text" %}
-                        <input type="text" name="field_{{ field.id }}" value="{{ field.value }}"
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none">
+                        <input type="text" name="field_{{ field.id }}" value="{{ field.value }}" {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50 text-slate-700{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none">
 
                         {% elif field.field_type == "number" %}
-                        <input type="number" name="field_{{ field.id }}" value="{{ field.value }}"
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none">
+                        <input type="number" name="field_{{ field.id }}" value="{{ field.value }}" {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50 text-slate-700{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none">
 
                         {% elif field.field_type == "date" %}
-                        <input type="date" name="field_{{ field.id }}" value="{{ field.value }}"
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none">
+                        <input type="date" name="field_{{ field.id }}" value="{{ field.value }}" {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50 text-slate-700{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none">
 
                         {% elif field.field_type == "textarea" %}
-                        <textarea name="field_{{ field.id }}"
-                            class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none h-32">{{ field.value }}</textarea>
+                        <textarea name="field_{{ field.id }}" {% if field.is_locked %}readonly{% endif %}
+                            class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 cursor-not-allowed{% else %}bg-slate-50 text-slate-700{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none h-32">{{ field.value }}</textarea>
 
                         {% elif field.field_type == "select" %}
-                        <select name="field_{{ field.id }}" class="w-full bg-slate-50 border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold text-slate-700 outline-none appearance-none cursor-pointer">
+                        <select name="field_{{ field.id }}" {% if field.is_locked %}disabled{% endif %} class="w-full {% if field.is_locked %}bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed{% else %}bg-slate-50 text-slate-700 cursor-pointer{% endif %} border-2 border-slate-100 px-6 py-4 rounded-2xl focus:border-blue-600 transition-all font-bold outline-none appearance-none">
                             {% if not field.value %}
                             <option value="" selected>-- Select --</option>
                             {% endif %}
@@ -89,17 +103,23 @@
                             <option value="{{ opt.value }}" {% if field.value == opt.value %}selected{% endif %}>{{ opt.display_text }}</option>
                             {% endfor %}
                         </select>
+                        {% if field.is_locked %}
+                        <input type="hidden" name="field_{{ field.id }}" value="{{ field.value }}">
+                        {% endif %}
 
                         {% elif field.field_type == "radio" %}
                         <div class="flex flex-wrap gap-6 pt-3">
                             {% for opt in field.options.all %}
-                            <label class="flex items-center gap-3 cursor-pointer group px-5 py-3 bg-slate-50 rounded-2xl border-2 border-transparent hover:border-blue-200 transition-all">
-                                <input type="radio" name="field_{{ field.id }}" value="{{ opt.value }}" {% if field.value == opt.value %}checked{% endif %}
+                            <label class="flex items-center gap-3 {% if field.is_locked %}opacity-60 cursor-not-allowed{% else %}cursor-pointer{% endif %} group px-5 py-3 bg-slate-50 rounded-2xl border-2 border-transparent hover:border-blue-200 transition-all">
+                                <input type="radio" name="field_{{ field.id }}" value="{{ opt.value }}" {% if field.value == opt.value %}checked{% endif %} {% if field.is_locked %}disabled{% endif %}
                                        class="w-5 h-5 text-blue-600 border-slate-300 focus:ring-blue-500">
                                 <span class="text-sm text-slate-700 font-bold group-hover:text-blue-600 transition-colors">{{ opt.display_text }}</span>
                             </label>
                             {% endfor %}
                         </div>
+                        {% if field.is_locked %}
+                        <input type="hidden" name="field_{{ field.id }}" value="{{ field.value }}">
+                        {% endif %}
 
                         {% elif field.field_type == "file" %}
                         <div class="space-y-4">

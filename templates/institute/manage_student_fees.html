@@ -184,7 +184,7 @@
                 <!-- Class Year Selection -->
                 <div class="space-y-1.5">
                     <label class="block text-xs font-bold text-slate-700 pl-1 uppercase tracking-wider">Assign Class Year / Semester</label>
-                    <select name="class_year_id" id="assign_class_year" class="w-full bg-slate-50 border border-slate-200 text-slate-800 px-3.5 py-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all outline-none cursor-pointer font-bold text-xs">
+                    <select name="class_year_id" id="assign_class_year" onchange="onAssignClassYearChange(this.value)" class="w-full bg-slate-50 border border-slate-200 text-slate-800 px-3.5 py-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all outline-none cursor-pointer font-bold text-xs">
                         <option value="">-- Choose Active Term --</option>
                         {% for cy in all_class_years %}
                         <option value="{{ cy.id }}" {% if effective_class_year and effective_class_year.id == cy.id %}selected{% endif %}>{{ cy.name }} ({{ cy.class_obj.name }})</option>
@@ -195,7 +195,7 @@
                 <!-- Fee Category Master -->
                 <div class="space-y-1.5">
                     <label class="block text-xs font-bold text-slate-700 pl-1 uppercase tracking-wider">Fee Category Structure</label>
-                    <select name="fee_category_id" id="assign_fee_category" class="w-full bg-slate-50 border border-slate-200 text-slate-800 px-3.5 py-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all outline-none cursor-pointer font-bold text-xs">
+                    <select name="fee_category_id" id="assign_fee_category" onchange="onAssignFeeCategoryChange(this.value)" class="w-full bg-slate-50 border border-slate-200 text-slate-800 px-3.5 py-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all outline-none cursor-pointer font-bold text-xs">
                         <option value="">-- Choose Billing Category --</option>
                         {% for fcm in fee_categories %}
                         <option value="{{ fcm.id }}" {% if effective_fee_category and effective_fee_category.id == fcm.id %}selected{% endif %}>{{ fcm.name }} ({{ fcm.discount_percentage }}% discount)</option>
@@ -1178,13 +1178,37 @@
         catSelect.innerHTML = catOptions;
     }
 
+    function onAssignClassYearChange(cyVal) {
+        const aySelect = document.getElementById('assign_academic_year');
+        const params = new URLSearchParams();
+        if (aySelect && aySelect.value) {
+            params.set('academic_year_id', aySelect.value);
+        }
+        if (cyVal) {
+            params.set('class_year_id', cyVal);
+        }
+        window.location.href = '?' + params.toString();
+    }
+
+    function onAssignFeeCategoryChange(fcVal) {
+        const aySelect = document.getElementById('assign_academic_year');
+        const cySelect = document.getElementById('assign_class_year');
+        const params = new URLSearchParams();
+        if (aySelect && aySelect.value) {
+            params.set('academic_year_id', aySelect.value);
+        }
+        if (cySelect && cySelect.value) {
+            params.set('class_year_id', cySelect.value);
+        }
+        if (fcVal) {
+            params.set('fee_category_id', fcVal);
+        }
+        window.location.href = '?' + params.toString();
+    }
+
     const aySelectElem = document.getElementById('assign_academic_year');
-    const cySelectElem = document.getElementById('assign_class_year');
     if (aySelectElem) {
         aySelectElem.addEventListener('change', () => updateFeeStructureControls('ay'));
-    }
-    if (cySelectElem) {
-        cySelectElem.addEventListener('change', () => updateFeeStructureControls('cy'));
     }
 </script>
 
